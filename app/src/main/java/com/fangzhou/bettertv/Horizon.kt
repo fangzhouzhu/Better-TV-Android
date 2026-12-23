@@ -69,6 +69,8 @@ class GuideView(
     private val schedule: () -> Schedule,
     private val engine: () -> Player?,
     private val route: () -> String,
+    private val recording: () -> Replay?,
+    private val history: (Int) -> Unit,
     private val select: (Int) -> Unit,
     private val settings: () -> Unit,
     private val close: () -> Unit
@@ -142,7 +144,8 @@ class GuideView(
         if (e.action != KeyEvent.ACTION_DOWN) return false
         when(e.keyCode) {
             KeyEvent.KEYCODE_DPAD_LEFT -> inGroups = true
-            KeyEvent.KEYCODE_DPAD_RIGHT -> if (inGroups) inGroups = false else settings()
+            KeyEvent.KEYCODE_DPAD_RIGHT -> if (inGroups) inGroups = false else rows.getOrNull(cursor)?.let(history)
+            KeyEvent.KEYCODE_GUIDE -> rows.getOrNull(cursor)?.let(history)
             KeyEvent.KEYCODE_DPAD_UP -> move(-1)
             KeyEvent.KEYCODE_DPAD_DOWN -> move(1)
             else -> return false
@@ -167,7 +170,8 @@ class GuideView(
                 when {
                     y > 794 && x < 212 -> activate()
                     y > 794 && x < 438 -> if (!inGroups) favorite()
-                    y > 794 && x < 750 -> settings()
+                    y > 794 && x < 606 -> settings()
+                    y > 794 && x < 843 -> rows.getOrNull(cursor)?.let(history)
                     y in 144..628 && x < 226 -> {
                         inGroups = true
                         val g = groupStart + (y-144)/76
@@ -235,16 +239,22 @@ class GuideView(
         box(462,848,69,31,white,6)
         txt("菜单",472,863,21,ink,true)
         txt("设置",546,862,25)
+        box(626,848,46,31,white,6)
+        txt("→",637,862,23,ink,true)
+        val archive = rows.getOrNull(cursor)?.let { ReplayCatalog.supports(channels[it]) } == true
+        txt(if (archive) "节目回看" else "节目单",688,862,25)
+        val replay = recording()
         val player = engine()
         val ch = channels[if (player == null) rows.getOrNull(cursor) ?: playing else playing]
         val now = System.currentTimeMillis()
-        val shows = schedule().upcoming(ch,now)
+        val shows = if (replay != null) emptyList() else schedule().upcoming(ch,now)
         val current = shows.firstOrNull()?.takeIf { it.start <= now }
         val next = shows.firstOrNull { it.start > now }
         val resolution = player?.videoSize?.height ?: 0
         val kind = when {
             player == null -> "待播放"
             player.playerError != null -> "播放失败"
+            replay != null -> "回看"
             player.isCurrentMediaItemLive -> "直播"
             player.isPlaying -> "播放中"
             player.playbackState == Player.STATE_IDLE -> "线路不可用"
@@ -254,7 +264,7 @@ class GuideView(
         val meta = listOf(kind,if (current != null) ch.name else ch.category,if(resolution>0) "${resolution}P" else "",route()).filter { it.isNotEmpty() }
         box(851,653,13,13,white,7)
         txt(meta.joinToString("    /    "),881,658,25,white,false,720)
-        val title = current?.title ?: player?.mediaMetadata?.title?.toString() ?: ch.name
+        val title = replay?.title ?: current?.title ?: player?.mediaMetadata?.title?.toString() ?: ch.name
         txt(title,851,727,if(title.length>12) 51 else 70,white,true,756)
         val upcoming = next?.let { "接下来  ${time.format(Date(it.start))}  ${it.title}" }
         val detail = current?.subtitle?.takeIf { it.isNotBlank() } ?: upcoming ?: if (player == null) "按确认键播放" else if (player.playerError != null) "重新选台可重试" else if (ch.url in favorites) "已收藏" else ""

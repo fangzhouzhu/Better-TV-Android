@@ -9,8 +9,8 @@ android {
         applicationId = "com.fangzhou.bettertv"
         minSdk = 23
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.5.1"
+        versionCode = 7
+        versionName = "0.6.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -25,5 +25,6 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.5.1")
     implementation("com.google.zxing:core:3.5.3")
     implementation("org.nanohttpd:nanohttpd:2.3.1")
+    testImplementation("org.json:json:20240303")
     testImplementation("junit:junit:4.13.2")
 }

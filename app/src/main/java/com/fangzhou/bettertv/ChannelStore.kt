@@ -19,14 +19,24 @@ class ChannelStore(private val context: Context) {
         List(rows.length()) { i ->
             val row = rows.getJSONArray(i)
             val backups = row.optJSONArray(4) ?: JSONArray()
+            val saved = row.optJSONArray(5) ?: JSONArray()
+            val rules = mutableMapOf<String,Catchup>()
+            for (j in 0 until saved.length()) {
+                val rule = saved.getJSONArray(j)
+                rules[rule.getString(0)] = Catchup(rule.getString(1), rule.getString(2), rule.getInt(3))
+            }
             Channel(row.getString(0), row.getString(1), row.optString(2), row.optString(3),
-                List(backups.length()) { backups.getString(it) })
+                List(backups.length()) { backups.getString(it) }, rules)
         }
     }.getOrDefault(emptyList())
 
     fun save(list: List<Channel>) {
         val rows = JSONArray()
-        list.forEach { rows.put(JSONArray().put(it.name).put(it.url).put(it.group).put(it.guideId).put(JSONArray(it.backups))) }
+        list.forEach { c ->
+            val rules = JSONArray()
+            c.catchups.forEach { (url,r) -> rules.put(JSONArray().put(url).put(r.mode).put(r.source).put(r.days)) }
+            rows.put(JSONArray().put(c.name).put(c.url).put(c.group).put(c.guideId).put(JSONArray(c.backups)).put(rules))
+        }
         prefs.edit().putString("channels", rows.toString()).putInt("position", 0).apply()
     }
 
@@ -60,6 +70,8 @@ class ChannelStore(private val context: Context) {
         }
         error("redirect loop")
     }
+
+    fun archiveText(address: String): String = fetch(address) { input,_ -> read(input) }
 
     private fun read(input: InputStream): String {
         val bytes = ByteArrayOutputStream()

@@ -4,7 +4,8 @@ import java.net.URI
 
 data class Channel(
     val name: String, val url: String, val group: String = "", val guideId: String = "",
-    val backups: List<String> = emptyList()
+    val backups: List<String> = emptyList(),
+    val catchups: Map<String,Catchup> = emptyMap()
 ) {
     val routes get() = listOf(url) + backups
     val category get() = group.ifBlank {
@@ -68,16 +69,30 @@ object Playlist {
         var section = ""
         var group = ""
         var id = ""
-        val meta = Regex("""(group-title|tvg-id)="([^"]*)"""".trimIndent(), RegexOption.IGNORE_CASE)
+        val meta = Regex("""([\w-]+)\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE)
+        fun attributes(line: String) = meta.findAll(line).associate {
+            it.groupValues[1].lowercase() to it.groupValues[2]
+        }
+        var defaults = emptyMap<String,String>()
+        var attrs = defaults
         val seen = HashSet<String>()
         val channels = linkedMapOf<String, Channel>()
         for (line in lines) {
             if (line.isBlank()) continue
+            if (line.startsWith("#EXTM3U", true)) {
+                defaults = attributes(line)
+                continue
+            }
             if (line.startsWith("#EXTINF:", true)) {
-                val fields = meta.findAll(line).associate { it.groupValues[1].lowercase() to it.groupValues[2].take(100) }
-                group = fields["group-title"].orEmpty()
-                id = fields["tvg-id"].orEmpty()
-                title = line.substringAfter("\",", line.substringAfter(',', "")).trim()
+                var quoted = false
+                val comma = line.indexOfFirst { c ->
+                    if (c == '"') quoted = !quoted
+                    c == ',' && !quoted
+                }
+                attrs = defaults + attributes(if (comma >= 0) line.take(comma) else line)
+                group = attrs["group-title"].orEmpty().take(100)
+                id = attrs["tvg-id"].orEmpty().take(100)
+                title = if (comma >= 0) line.drop(comma + 1).trim() else ""
                 continue
             }
             if (line.startsWith('#')) continue
@@ -86,6 +101,7 @@ object Playlist {
             val path = if (named) line.substringAfter(',').trim() else line
             val name = title ?: if (named) line.substringBefore(',').trim() else ""
             title = null
+            val rules = if (relative) attrs else defaults
             val category = if (relative) group else section
             val guide = if (relative) id else ""
             if (path == "#genre#") { section = name.take(100); continue }
@@ -99,8 +115,12 @@ object Playlist {
             val label = name.take(100).ifBlank { "频道 ${channels.size + 1}" }
             val key = "$category\u0000$label\u0000$guide"
             val old = channels[key]
-            channels[key] = old?.copy(backups = (old.backups + urls).take(15))
+            val merged = old?.copy(backups = (old.backups + urls).take(15))
                 ?: Channel(label, urls.first(), category, guide, urls.drop(1).take(15))
+            val added = urls.filter { it in merged.routes }.mapNotNull { address ->
+                Catchup.from(rules,address)?.let { address to it }
+            }
+            channels[key] = if (added.isEmpty()) merged else merged.copy(catchups = merged.catchups + added)
             require(channels.size <= MAX_CHANNELS) { "频道数超过 5000，请拆分列表" }
         }
         require(channels.isNotEmpty()) { "未找到 HTTPS 频道，请检查列表格式和地址" }

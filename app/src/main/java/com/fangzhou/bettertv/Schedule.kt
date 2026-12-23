@@ -15,10 +15,16 @@ class Schedule(
     private val shows: Map<String,List<Programme>> = emptyMap(),
     private val aliases: Map<String,String> = emptyMap()
 ) {
-    fun upcoming(channel: Channel, now: Long): List<Programme> {
+    fun upcoming(channel: Channel, now: Long) = entries(channel).filter { it.end > now }
+
+    fun day(channel: Channel, midnight: Long) = entries(channel).filter {
+        it.start >= midnight && it.start < midnight + DAY_MS
+    }
+
+    private fun entries(channel: Channel): List<Programme> {
         val id = channel.guideId
         val entries = shows[id] ?: shows[channel.name] ?: shows[aliases[id]] ?: shows[aliases[channel.name]]
-        return entries.orEmpty().filter { it.end > now }
+        return entries.orEmpty()
     }
 
     companion object {

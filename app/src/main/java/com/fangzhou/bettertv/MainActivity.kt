@@ -62,10 +62,14 @@ class MainActivity : Activity() {
         root.addView(status, FrameLayout.LayoutParams(wrap, wrap, Gravity.BOTTOM or Gravity.START).apply {
             setMargins(dp(28), 0, dp(28), dp(26))
         })
+        bar = PlaybackBar(this,{ player },{ replay },::style,::showList,{ programmeList(index) }) {
+            if (replay != null) watch(index) else player?.apply { seekToDefaultPosition(); play() }
+        }
+        root.addView(bar,FrameLayout.LayoutParams(full,wrap,Gravity.BOTTOM))
         overlay = FrameLayout(this)
         root.addView(overlay, full, full)
         setContentView(root)
-        root.setOnClickListener { if (screen == Screen.WATCH) showList() }
+        root.setOnClickListener { if (screen == Screen.WATCH) bar.showBar() }
         restoreGuide()
         channels = store.load()
         val firstLaunch = channels.isEmpty() && !store.prefs.contains("builtins")
@@ -86,12 +90,14 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         started = true
-        if (screen == Screen.WATCH) tune(index)
+        if (screen == Screen.WATCH) tune(index,recording = replay)
     }
 
     override fun onStop() {
         if (screen == Screen.LIST && player != null) watch()
         started = false
+        (modal as? HistoryDialog)?.dismiss()
+        if (replay != null) resumeAt = player?.currentPosition ?: 0L
         main.removeCallbacks(stopRemote)
         stopRemote.run()
         pairing?.dismiss()
@@ -101,12 +107,14 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         request++
+        historyWorker.shutdownNow()
         worker.shutdownNow()
         main.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 
     private fun release() {
+        bar.hideBar()
         cancelRetry()
         video.player = null
         player?.release()
@@ -126,7 +134,11 @@ class MainActivity : Activity() {
     private var routes = Routes(1,0)
     private var schedule = Schedule()
     private var remote: Remote? = null
-    private var modal: AlertDialog? = null
+    private var replay: Replay? = null
+    private var resumeAt = 0L
+    private lateinit var bar: PlaybackBar
+    private val historyWorker = Executors.newFixedThreadPool(2)
+    private var modal: android.app.Dialog? = null
     private val favorites by lazy { store.prefs.getStringSet("likes",emptySet()).orEmpty().toMutableSet() }
     private val stopRemote = Runnable {
         val active = remote
@@ -144,13 +156,15 @@ class MainActivity : Activity() {
         main.removeCallbacks(stable)
     }
     private fun routeLabel(): String {
+        if (replay != null) return ""
         val n = channels[index].routes.size
         return if (n > 1) "线路 ${routes.current+1}/$n" else ""
     }
     private fun failed() {
         cancelRetry()
         player?.stop()
-        if (routes.retry()) {
+        if (replay != null) announce("回看不可用 · 按返回键回到直播")
+        else if (routes.retry()) {
             announce("正在重连  ${routeLabel()}")
             main.postDelayed(reconnect,1200)
         } else announce("线路暂不可用 · 上下换台或重新选台")
@@ -159,12 +173,16 @@ class MainActivity : Activity() {
         val engine = player ?: return
         cancelRetry()
         announce("正在连接  ${routeLabel()}")
-        engine.setMediaItem(MediaItem.fromUri(channels[index].routes[routes.current]))
+        val item = MediaItem.fromUri(replay?.url ?: channels[index].routes[routes.current])
+        if (replay != null && resumeAt > 0) engine.setMediaItem(item,resumeAt) else engine.setMediaItem(item)
+        resumeAt = 0L
         engine.prepare()
         engine.play()
     }
-    private fun tune(target: Int, line: Int? = null) {
+    private fun tune(target: Int, line: Int? = null, recording: Replay? = null) {
         if (!started || target !in channels.indices) return
+        bar.hideBar()
+        replay = recording
         index = target
         val channel = channels[index]
         val key = "line:" + channel.url
@@ -183,6 +201,10 @@ class MainActivity : Activity() {
                         when (state) {
                             Player.STATE_IDLE -> Unit
                             Player.STATE_READY -> {
+                                if (replay != null) {
+                                    announce("回看 · 确认显示进度 · 返回直播",true)
+                                    return
+                                }
                                 store.prefs.edit().putInt("line:" + channels[index].url,routes.current).apply()
                                 main.postDelayed(stable,15000)
                                 announce("上下换台 · 确认选台  ${routeLabel()}",true)
@@ -191,7 +213,8 @@ class MainActivity : Activity() {
                                 announce("正在加载…")
                                 main.postDelayed(stall,15000)
                             }
-                            Player.STATE_ENDED -> if (engine.isCurrentMediaItemLive) failed()
+                            Player.STATE_ENDED -> if (replay != null) announce("回看结束 · 返回直播或确认重播")
+                                else if (engine.isCurrentMediaItemLive) failed()
                                 else announce("播放结束 · 按确认键重新选台")
                         }
                     }
@@ -205,13 +228,13 @@ class MainActivity : Activity() {
         playRoute()
     }
 
-    private fun watch(target: Int? = null, line: Int? = null) {
+    private fun watch(target: Int? = null, line: Int? = null, recording: Replay? = null) {
         screen = Screen.WATCH
         guide = null
         syncRemote()
         overlay.removeAllViews()
         overlay.visibility = View.GONE
-        if (target != null || player == null) tune(target ?: index,line)
+        if (target != null || player == null) tune(target ?: index,line,recording)
     }
 
     private fun backdrop() {
@@ -221,13 +244,14 @@ class MainActivity : Activity() {
         }, full, full)
     }
     private fun showList() {
+        bar.hideBar()
         screen = Screen.LIST
         status.visibility = View.GONE
         overlay.visibility = View.VISIBLE
         overlay.removeAllViews()
         if (player == null || player?.playerError != null) backdrop()
         guide = GuideView(this,channels,index,favorites,{ schedule },{ player },::routeLabel,
-            { watch(it) },::showImport,{ watch() })
+            { replay },::programmeList,{ watch(it) },::showImport,{ watch() })
         overlay.addView(guide,full,full)
     }
 
@@ -384,14 +408,13 @@ class MainActivity : Activity() {
             }
         }
     }
-    private fun programmeList() {
-        val now = System.currentTimeMillis()
-        val shows = schedule.upcoming(channels[index],now)
-        val time = java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.ROOT)
-        val lines = shows.take(100).map { time.format(java.util.Date(it.start))+"   "+it.title }
-        AlertDialog.Builder(this).setTitle(channels[index].name+"  ·  节目单")
-            .setItems(if (lines.isEmpty()) arrayOf("暂无匹配节目，请先设置 XMLTV 地址") else lines.toTypedArray(),null)
-            .setPositiveButton("关闭",null).show()
+    private fun programmeList(target: Int) {
+        if (target !in channels.indices || modal?.isShowing == true) return
+        bar.hideBar()
+        modal = HistoryDialog(this,channels[target],schedule,ReplayCatalog(store::archiveText),
+            historyWorker,::style) { recording ->
+            if (started) watch(target,recording = recording)
+        }.also { it.show() }
     }
 
     private fun checkRoutes() {
@@ -422,6 +445,8 @@ class MainActivity : Activity() {
     private lateinit var hint: TextView
 
     private fun showImport() {
+        replay = null
+        resumeAt = 0L
         request++
         release()
         status.visibility = View.GONE
@@ -498,7 +523,7 @@ class MainActivity : Activity() {
                 .setPositiveButton("更新") { _,_ -> refreshGuide(field.text.toString().trim(),true) }.show()
         }
         if (channels.isNotEmpty()) {
-            panel.action("当前频道节目单") { programmeList() }
+            panel.action("当前频道节目单") { programmeList(index) }
             panel.action("检测当前频道线路") { checkRoutes() }
             panel.action("返回播放") { request++; watch() }
         }
@@ -569,6 +594,8 @@ class MainActivity : Activity() {
     @Deprecated("TV remote")
     override fun onBackPressed() {
         request++
+        if (screen == Screen.WATCH && replay != null) { watch(index); return }
+        if (bar.visibility == View.VISIBLE) { bar.hideBar(); return }
         if (screen == Screen.WATCH || (screen == Screen.LIST && player == null)) finish() else watch()
     }
 
@@ -578,6 +605,11 @@ class MainActivity : Activity() {
             return true
         }
         val code = event.keyCode
+        if (screen == Screen.WATCH && bar.visibility == View.VISIBLE &&
+            (code in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER)) {
+            bar.extend()
+            return super.dispatchKeyEvent(event)
+        }
         if (event.action != KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(event)
         if (code == KeyEvent.KEYCODE_MENU && screen != Screen.IMPORT) {
             showImport()
@@ -585,14 +617,21 @@ class MainActivity : Activity() {
         }
         if (screen == Screen.WATCH) {
             when (code) {
+                KeyEvent.KEYCODE_GUIDE -> programmeList(index)
+                KeyEvent.KEYCODE_INFO -> bar.showBar()
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> bar.pauseOrPlay()
+                KeyEvent.KEYCODE_MEDIA_REWIND -> bar.skip(-15000)
+                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> bar.skip(15000)
                 KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
                     val count = channels[index].routes.size
-                    if (count == 1) announce("仅一条线路",true)
+                    if (replay != null || count == 1 && player?.isCurrentMediaItemSeekable == true)
+                        bar.skip(if (code == KeyEvent.KEYCODE_DPAD_RIGHT) 15000 else -15000)
+                    else if (count == 1) announce("仅一条线路",true)
                     else tune(index,nextIndex(routes.current,if (code == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1,count))
                 }
                 KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_DPAD_UP -> tune(nextIndex(index, 1, channels.size))
                 KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_DPAD_DOWN -> tune(nextIndex(index, -1, channels.size))
-                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> showList()
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> if (replay != null) bar.showBar() else showList()
                 else -> return super.dispatchKeyEvent(event)
             }
             return true
