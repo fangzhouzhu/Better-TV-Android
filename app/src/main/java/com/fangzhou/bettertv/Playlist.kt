@@ -16,7 +16,7 @@ data class Channel(
     }
 }
 
-val builtins = listOf(
+private val originalBuiltins = listOf(
     Channel("DW 国际新闻", "https://dwamdstream103.akamaized.net/hls/live/2015526/dwstream103/index.m3u8", "直播"),
     Channel("DW 频道 101", "https://dwamdstream101.akamaized.net/hls/live/2015524/dwstream101/index.m3u8", "直播"),
     Channel("DW 频道 102", "https://dwamdstream102.akamaized.net/hls/live/2015525/dwstream102/index.m3u8", "直播"),
@@ -27,6 +27,14 @@ val builtins = listOf(
     Channel("色彩测试", "asset:///colors.mp4", "本地"),
     Channel("动态测试", "asset:///motion.mp4", "本地")
 )
+
+val builtins = domesticChannels + originalBuiltins
+
+// v0.5.0 persisted only the index in the original nine-channel list.
+fun builtinPosition(savedUrl: String?, legacyIndex: Int): Int {
+    val url = savedUrl ?: originalBuiltins.getOrNull(legacyIndex)?.url
+    return builtins.indexOfFirst { it.url == url }.coerceAtLeast(0)
+}
 
 class Routes(private val size: Int, start: Int) {
     var current = start.coerceIn(0, size - 1)

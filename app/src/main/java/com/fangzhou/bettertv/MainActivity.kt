@@ -70,7 +70,9 @@ class MainActivity : Activity() {
         channels = store.load()
         val firstLaunch = channels.isEmpty() && !store.prefs.contains("builtins")
         if (channels.isEmpty() || store.prefs.getBoolean("builtins",false)) channels = builtins
-        index = store.position.coerceIn(channels.indices)
+        index = if (channels === builtins && !firstLaunch) {
+            builtinPosition(store.prefs.getString("builtinUrl", null), store.position)
+        } else store.position.coerceIn(channels.indices)
         if (firstLaunch) showList() else watch()
     }
 
@@ -167,7 +169,8 @@ class MainActivity : Activity() {
         val channel = channels[index]
         val key = "line:" + channel.url
         routes = Routes(channel.routes.size,line ?: store.prefs.getInt(key,0))
-        if (channels === builtins) store.prefs.edit().putBoolean("builtins",true).apply()
+        if (channels === builtins) store.prefs.edit().putBoolean("builtins",true)
+            .putString("builtinUrl",channel.url).apply()
         store.position = index
         syncRemote()
         if (player == null) {
@@ -446,7 +449,8 @@ class MainActivity : Activity() {
         panel.addView(hint)
         val first = panel.action("内置频道") {
             request++
-            store.prefs.edit().putBoolean("builtins",true).putInt("position",0).apply()
+            store.prefs.edit().putBoolean("builtins",true).putInt("position",0)
+                .putString("builtinUrl",builtins.first().url).apply()
             channels = builtins
             index = 0
             routes = Routes(1,0)

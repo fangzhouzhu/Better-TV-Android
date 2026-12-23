@@ -1,0 +1,72 @@
+package com.fangzhou.bettertv
+
+// Only stable playlist URLs belong here. Never store segment URLs or session tokens.
+private fun regionalLive(name: String, code: String, backup: String? = null): Channel {
+    val path = "G_$code"
+    val national = code.startsWith("CCTV-")
+    return Channel(
+        name,
+        "https://shangyan-livod-cdn.cmsrict.com/gitv_live/$path/$path.m3u8",
+        if (national) "央视" else "卫视",
+        if (national) name.substringBefore(' ').replace("-", "") else name,
+        listOfNotNull(backup)
+    )
+}
+
+val domesticChannels = listOf(
+    regionalLive("CCTV-1 综合", "CCTV-1-HQ"),
+    regionalLive("CCTV-3 综艺", "CCTV-3-HQ"),
+    regionalLive("CCTV-5+ 体育赛事", "CCTV-5PLUS"),
+    regionalLive("CCTV-7 国防军事", "CCTV-7-HQ"),
+    regionalLive("CCTV-8 电视剧", "CCTV-8-HQ"),
+    regionalLive("CCTV-10 科教", "CCTV-10-HQ"),
+    regionalLive("CCTV-11 戏曲", "CCTV-11-HQ"),
+    regionalLive("CCTV-12 社会与法", "CCTV-12-HQ"),
+    regionalLive("CCTV-13 新闻", "CCTV-13-HQ"),
+    regionalLive("CCTV-14 少儿", "CCTV-14-HQ"),
+    regionalLive("CCTV-17 农业农村", "CCTV-17-HQ"),
+    regionalLive("湖南卫视", "HUNAN-HQ"),
+    regionalLive("浙江卫视", "ZHEJIANG-HQ"),
+    regionalLive("北京卫视", "BEIJING-HQ"),
+    Channel("东方卫视", "https://bp-resource-dfl.bestv.cn/148/3/video.m3u8", "卫视", "东方卫视"),
+    regionalLive("江苏卫视", "JIANGSU-HQ"),
+    regionalLive("广东卫视", "GUANGDONG-HQ"),
+    regionalLive("深圳卫视", "SHENZHEN-HQ"),
+    regionalLive("山东卫视", "SHANDONG-HQ"),
+    regionalLive("四川卫视", "SICHUAN-HQ"),
+    regionalLive("重庆卫视", "CHONGQING-HQ"),
+    regionalLive("湖北卫视", "HUBEI-HQ"),
+    regionalLive("安徽卫视", "ANHUI-HQ"),
+    regionalLive("江西卫视", "JIANGXI-HQ"),
+    regionalLive("天津卫视", "TIANJIN-HQ"),
+    regionalLive("河北卫视", "HEBEI-HQ"),
+    regionalLive("辽宁卫视", "LIAONING-HQ"),
+    regionalLive("广西卫视", "GUANGXI-HQ"),
+    regionalLive("云南卫视", "YUNNAN-HQ"),
+    regionalLive("贵州卫视", "GUIZHOU-HQ", "https://gc6b9g2jvpee.gzstv.com/live/20261203zbtest_4K.m3u8"),
+    Channel("甘肃卫视", "https://live.gstv.com.cn/live/oxfhvoy.m3u8", "卫视", "甘肃卫视"),
+    regionalLive("青海卫视", "QINGHAI"),
+    regionalLive("宁夏卫视", "NINGXIA"),
+    regionalLive("内蒙古卫视", "NEIMENGGU"),
+    regionalLive("厦门卫视", "XIAMEN"),
+    Channel("三沙卫视", "https://livessws.hnntv.cn/live/ssws_260111hnntv.m3u8", "卫视", "三沙卫视"),
+    Channel("延边卫视", "https://srs.iyb983.cn/video/CYS/index.m3u8", "卫视", "延边卫视"),
+    regionalLive("兵团卫视", "BINGTUAN"),
+    regionalLive("山东教育卫视", "SDETV"),
+    Channel("西藏藏语卫视", "https://live.vtibet.cn/live/ZYWS20261016.stream.m3u8", "卫视", "西藏藏语卫视"),
+    regionalLive("吉林卫视", "JILIN-HQ"),
+    regionalLive("新疆卫视", "XINJIANG"),
+    regionalLive("陕西卫视", "SHANXI-HQ"),
+    regionalLive("海南卫视", "HAINAN-HQ"),
+    Channel("广州综合", "https://tencentplaybusiness.gztv.com/live/zonghes.m3u8", "地方", "广州综合"),
+    Channel("东莞新闻综合", "https://stream.sun0769.com/dgrtv1/mp4tv1_800/index.m3u8", "地方", "东莞新闻综合"),
+    Channel("兰州新闻综合", "https://liveplus.lzr.com.cn/xwzh/HD/live.m3u8", "地方", "兰州新闻综合"),
+    Channel("兰州文旅", "https://liveplus.lzr.com.cn/wlpd/HD/live.m3u8", "地方", "兰州文旅"),
+    Channel("吉林市新闻综合", "https://stream2.jlntv.cn/jilin1/sd/live.m3u8", "地方", "吉林市新闻综合"),
+    Channel("延边汉语综合", "https://srs.iybtv.cn/video/YBTV11/index.m3u8", "地方", "延边汉语综合"),
+    Channel("萧山综合", "https://l.cztvcloud.com/channels/lantian/SXxiaoshan1/720p.m3u8", "地方", "萧山综合"),
+    Channel("武进新闻", "https://live.wjyanghu.com/live/CH1.m3u8", "地方", "武进新闻"),
+    Channel("武进生活", "https://live.wjyanghu.com/live/CH2.m3u8", "地方", "武进生活"),
+    Channel("北京卡酷少儿", "https://shangyan-livod-cdn.cmsrict.com/gitv_live/G_KAKU/G_KAKU.m3u8", "地方", "北京卡酷少儿"),
+    Channel("金鹰卡通", "https://shangyan-livod-cdn.cmsrict.com/gitv_live/G_JINYING/G_JINYING.m3u8", "地方", "金鹰卡通"),
+)
