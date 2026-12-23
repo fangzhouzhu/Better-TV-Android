@@ -19,6 +19,8 @@ import androidx.media3.common.*
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import java.util.concurrent.Executors
+import org.json.JSONArray
+import org.json.JSONObject
 
 class MainActivity : Activity() {
     private lateinit var root: FrameLayout
@@ -31,13 +33,12 @@ class MainActivity : Activity() {
     private var player: ExoPlayer? = null
     private var channels = emptyList<Channel>()
     private var index = 0
-    private var request = 0
+    @Volatile private var request = 0
     private var started = false
-    private var demo = false
     private enum class Screen { WATCH, LIST, IMPORT }
     private var screen = Screen.WATCH
-    private val accent = 0xff91edf0.toInt()
-    private val ink = 0xff092039.toInt()
+    private val accent = Color.WHITE
+    private val ink = 0xff090d12.toInt()
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
     private val full = ViewGroup.LayoutParams.MATCH_PARENT
     private val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
@@ -54,7 +55,7 @@ class MainActivity : Activity() {
         }
         root.addView(video, full, full)
         status = label("", 18).apply {
-            setBackgroundColor(0xdf081b30.toInt())
+            setBackgroundColor(0xad03090e.toInt())
             setPadding(dp(22), dp(12), dp(22), dp(12))
             visibility = View.GONE
         }
@@ -65,9 +66,12 @@ class MainActivity : Activity() {
         root.addView(overlay, full, full)
         setContentView(root)
         root.setOnClickListener { if (screen == Screen.WATCH) showList() }
+        restoreGuide()
         channels = store.load()
-        index = store.position.coerceIn(0, channels.lastIndex.coerceAtLeast(0))
-        if (channels.isEmpty()) showImport() else watch()
+        val firstLaunch = channels.isEmpty() && !store.prefs.contains("builtins")
+        if (channels.isEmpty() || store.prefs.getBoolean("builtins",false)) channels = builtins
+        index = store.position.coerceIn(channels.indices)
+        if (firstLaunch) showList() else watch()
     }
 
     @Suppress("DEPRECATION")
@@ -80,11 +84,15 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         started = true
-        if (screen != Screen.IMPORT) tune(index)
+        if (screen == Screen.WATCH) tune(index)
     }
 
     override fun onStop() {
+        if (screen == Screen.LIST && player != null) watch()
         started = false
+        main.removeCallbacks(stopRemote)
+        stopRemote.run()
+        pairing?.dismiss()
         release()
         super.onStop()
     }
@@ -97,6 +105,7 @@ class MainActivity : Activity() {
     }
 
     private fun release() {
+        cancelRetry()
         video.player = null
         player?.release()
         player = null
@@ -105,43 +114,118 @@ class MainActivity : Activity() {
     private val hide = Runnable { status.visibility = View.GONE }
     private fun announce(message: String, fade: Boolean = false) {
         main.removeCallbacks(hide)
+        if (screen != Screen.WATCH) return
         status.text = "%02d   %s   %s".format(index + 1, channels[index].name, message)
         status.visibility = View.VISIBLE
         if (fade) main.postDelayed(hide, 2800)
     }
 
-    private fun tune(target: Int) {
-        index = target
-        if (!started || channels.isEmpty()) return
-        if (!demo) store.position = index
-        val engine = player ?: ExoPlayer.Builder(this).build().also {
-            player = it
-            video.player = it
-            it.addListener(object : Player.Listener {
-                override fun onPlaybackStateChanged(state: Int) {
-                    when (state) {
-                        Player.STATE_READY -> announce("上下换台 · 确认选台", true)
-                        Player.STATE_BUFFERING -> announce("正在加载…")
-                        Player.STATE_ENDED -> announce("播放结束 · 按确认键重新选台")
-                    }
-                }
-                override fun onPlayerError(error: PlaybackException) {
-                    announce("无法播放 · 上下换台或按确认键重试")
-                }
-            })
-        }
-        engine.repeatMode = if (demo) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-        announce("正在连接…")
-        engine.setMediaItem(MediaItem.fromUri(channels[index].url))
+    private var guide: GuideView? = null
+    private var routes = Routes(1,0)
+    private var schedule = Schedule()
+    private var remote: Remote? = null
+    private var modal: AlertDialog? = null
+    private val favorites by lazy { store.prefs.getStringSet("likes",emptySet()).orEmpty().toMutableSet() }
+    private val stopRemote = Runnable {
+        val active = remote
+        remote = null
+        pairing?.dismiss()
+        if (active != null) Thread { active.stop() }.start()
+        updateRemoteLabel()
+    }
+    private val stall = Runnable { failed() }
+    private val reconnect = Runnable { playRoute() }
+    private val stable = Runnable { routes.connected() }
+    private fun cancelRetry() {
+        main.removeCallbacks(stall)
+        main.removeCallbacks(reconnect)
+        main.removeCallbacks(stable)
+    }
+    private fun routeLabel(): String {
+        val n = channels[index].routes.size
+        return if (n > 1) "线路 ${routes.current+1}/$n" else ""
+    }
+    private fun failed() {
+        cancelRetry()
+        player?.stop()
+        if (routes.retry()) {
+            announce("正在重连  ${routeLabel()}")
+            main.postDelayed(reconnect,1200)
+        } else announce("线路暂不可用 · 上下换台或重新选台")
+    }
+    private fun playRoute() {
+        val engine = player ?: return
+        cancelRetry()
+        announce("正在连接  ${routeLabel()}")
+        engine.setMediaItem(MediaItem.fromUri(channels[index].routes[routes.current]))
         engine.prepare()
         engine.play()
     }
+    private fun tune(target: Int, line: Int? = null) {
+        if (!started || target !in channels.indices) return
+        index = target
+        val channel = channels[index]
+        val key = "line:" + channel.url
+        routes = Routes(channel.routes.size,line ?: store.prefs.getInt(key,0))
+        if (channels === builtins) store.prefs.edit().putBoolean("builtins",true).apply()
+        store.position = index
+        syncRemote()
+        if (player == null) {
+            player = ExoPlayer.Builder(this).build().also { engine ->
+                video.player = engine
+                engine.addListener(object: Player.Listener {
+                    override fun onPlaybackStateChanged(state: Int) {
+                        if (engine !== player) return
+                        cancelRetry()
+                        when (state) {
+                            Player.STATE_IDLE -> Unit
+                            Player.STATE_READY -> {
+                                store.prefs.edit().putInt("line:" + channels[index].url,routes.current).apply()
+                                main.postDelayed(stable,15000)
+                                announce("上下换台 · 确认选台  ${routeLabel()}",true)
+                            }
+                            Player.STATE_BUFFERING -> {
+                                announce("正在加载…")
+                                main.postDelayed(stall,15000)
+                            }
+                            Player.STATE_ENDED -> if (engine.isCurrentMediaItemLive) failed()
+                                else announce("播放结束 · 按确认键重新选台")
+                        }
+                    }
+                    override fun onPlayerError(error: PlaybackException) {
+                        if (engine === player) main.post { if (engine === player && engine.playerError === error) failed() }
+                    }
+                })
+            }
+        }
+        player?.repeatMode = if (channel.url.startsWith("asset:")) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        playRoute()
+    }
 
-    private fun watch() {
+    private fun watch(target: Int? = null, line: Int? = null) {
         screen = Screen.WATCH
+        guide = null
+        syncRemote()
         overlay.removeAllViews()
         overlay.visibility = View.GONE
-        if (player == null && started) tune(index)
+        if (target != null || player == null) tune(target ?: index,line)
+    }
+
+    private fun backdrop() {
+        overlay.addView(ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setImageResource(R.drawable.glacier)
+        }, full, full)
+    }
+    private fun showList() {
+        screen = Screen.LIST
+        status.visibility = View.GONE
+        overlay.visibility = View.VISIBLE
+        overlay.removeAllViews()
+        if (player == null || player?.playerError != null) backdrop()
+        guide = GuideView(this,channels,index,favorites,{ schedule },{ player },::routeLabel,
+            { watch(it) },::showImport,{ watch() })
+        overlay.addView(guide,full,full)
     }
 
     private fun label(value: String, size: Int, color: Int = Color.WHITE) = TextView(this).apply {
@@ -162,11 +246,11 @@ class MainActivity : Activity() {
         view.background = StateListDrawable().apply {
             addState(pressed, fill(Color.WHITE))
             addState(focused, fill(accent))
-            addState(normal, fill(0x302f79a3))
+            addState(normal, fill(0x12000000))
         }
         view.setTextColor(ColorStateList(arrayOf(pressed, focused, normal), intArrayOf(ink, ink, Color.WHITE)))
         view.setPadding(dp(16), dp(10), dp(16), dp(10))
-        view.minHeight = dp(48)
+        view.minHeight = dp(46)
         view.isFocusable = true
     }
 
@@ -178,93 +262,207 @@ class MainActivity : Activity() {
         return item
     }
 
-    private fun showList() {
-        screen = Screen.LIST
-        overlay.removeAllViews()
-        overlay.visibility = View.VISIBLE
-        overlay.setOnClickListener { watch() }
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xf5081b30.toInt())
-            isClickable = true
-            setPadding(dp(24), dp(22), dp(24), dp(20))
-        }
-        val width = minOf(dp(410), resources.displayMetrics.widthPixels * 3 / 4)
-        overlay.addView(panel, FrameLayout.LayoutParams(width, full))
-        panel.addView(label("频道   /   ${channels.size}", 23, accent))
-        val list = ListView(this).apply {
-            divider = null
-            dividerHeight = dp(3)
-            setSelector(android.R.color.transparent)
-            adapter = object : BaseAdapter() {
-                override fun getCount() = channels.size
-                override fun getItem(position: Int) = channels[position]
-                override fun getItemId(position: Int) = position.toLong()
-                override fun getView(position: Int, recycled: View?, parent: ViewGroup): View {
-                    val row = recycled as? TextView ?: label("", 17).apply {
-                        setSingleLine()
-                        ellipsize = android.text.TextUtils.TruncateAt.END
-                        setPadding(dp(12), 0, dp(12), 0)
-                        minHeight = dp(48)
-                        val selected = intArrayOf(android.R.attr.state_selected)
-                        setTextColor(ColorStateList(arrayOf(selected, intArrayOf()), intArrayOf(ink, Color.WHITE)))
-                        background = StateListDrawable().apply {
-                            addState(selected, android.graphics.drawable.ColorDrawable(accent))
+    private var remoteButton: TextView? = null
+    private fun updateRemoteLabel() {
+        remoteButton?.text = if (remote == null) "手机扫码遥控" else "手机遥控  ·  已开启"
+    }
+    private fun pair() {
+        try {
+            if (remote == null) {
+                val address = Remote.address() ?: error("IP")
+                val page = assets.open("remote.html").bufferedReader().use { it.readText() }
+                lateinit var server: Remote
+                server = Remote(address,page) { cmd, value ->
+                    main.post {
+                        if (remote === server && started && !isFinishing && modal?.isShowing != true) {
+                            remoteAction(cmd,value)
                         }
                     }
-                    val marker = if (position == index) "▶" else "  "
-                    row.text = "%s  %02d    %s".format(marker, position + 1, getItem(position).name)
-                    return row
                 }
+                server.start(5000,true)
+                remote = server
+                main.postDelayed(stopRemote,600000)
+                syncRemote()
+                updateRemoteLabel()
             }
-            setOnItemClickListener { _, _, position, _ ->
-                watch()
-                tune(position)
+            val image = ImageView(this).apply {
+                setImageBitmap(remote!!.qr())
+                adjustViewBounds = true
+                maxHeight = (resources.displayMetrics.heightPixels*.45).toInt()
+            }
+            AlertDialog.Builder(this).setTitle("手机扫码遥控")
+                .setMessage("手机和电视需在同一可信局域网。HTTP 明文连接，开启 10 分钟或切到后台后关闭。")
+                .setView(image).setNegativeButton("关闭服务") { _,_ -> main.removeCallbacks(stopRemote); stopRemote.run() }
+                .setPositiveButton("完成配对") { _,_-> if (channels.isNotEmpty()) watch() }
+                .show().also { pairing = it }
+        } catch (_: Exception) { hint.text = "无法开启遥控，请检查局域网连接" }
+    }
+    private var pairing: AlertDialog? = null
+    private fun syncRemote() {
+        val server = remote ?: return
+        server.state = JSONObject().put("index",index)
+            .put("names",JSONArray(channels.map { it.name }))
+            .put("likes",JSONArray(channels.indices.filter { channels[it].url in favorites })).toString()
+    }
+    private fun remoteAction(cmd: String, text: String) {
+        pairing?.dismiss()
+        if (cmd in listOf("/import","/subscribe","/epg")) {
+            if (text.isBlank()) return
+            modal = AlertDialog.Builder(this).setTitle("手机请求导入")
+                .setMessage(if (cmd == "/import") "读取手机发送的频道列表？" else
+                    "是否从 ${android.net.Uri.parse(text).host ?: "未知地址"} 读取${if(cmd=="/epg") "节目单" else "订阅"}？")
+                .setNegativeButton("取消",null).setPositiveButton("读取") { _,_ ->
+                    showImport()
+                    when(cmd) {
+                        "/epg" -> refreshGuide(text,true)
+                        "/subscribe" -> load { store.subscription(text) }
+                        else -> load { Playlist.parse(text) }
+                    }
+                }.show()
+            return
+        }
+        if (channels.isEmpty()) return
+        request++
+        when(cmd) {
+            "/play" -> text.toIntOrNull()?.takeIf { it in channels.indices }?.let { watch(it) }
+            "/prev","/next" -> watch(nextIndex(index,if (cmd=="/next") 1 else -1,channels.size))
+            "/like" -> {
+                val url = channels[index].url
+                if (!favorites.add(url)) favorites.remove(url)
+                store.prefs.edit().putStringSet("likes",favorites.toSet()).apply()
+                syncRemote()
+                if (screen == Screen.LIST) showList()
             }
         }
-        panel.addView(list, LinearLayout.LayoutParams(full, 0, 1f).apply { topMargin = dp(14) })
-        val importButton = panel.action("＋  导入直播源") { showImport() }
-        list.setOnKeyListener { _, key, event ->
-            if (key == KeyEvent.KEYCODE_DPAD_RIGHT && event.action == KeyEvent.ACTION_DOWN) {
-                importButton.requestFocus()
-            } else false
-        }
-        list.requestFocus()
-        list.setSelection(index)
     }
 
+    private val cache by lazy { android.util.AtomicFile(java.io.File(filesDir,"epg.xml")) }
+    private fun restoreGuide() {
+        val url = store.prefs.getString("epg",null) ?: return
+        worker.execute {
+            runCatching { cache.openRead().use { Schedule.parse(it) } }.onSuccess { value ->
+                main.post { schedule = value }
+            }
+        }
+        if (System.currentTimeMillis()-store.prefs.getLong("epgTime",0) > 21600000) refreshGuide(url,false)
+    }
+    private fun refreshGuide(url: String, foreground: Boolean) {
+        if (foreground) hint.text = "正在读取节目单…"
+        worker.execute {
+            val result = runCatching {
+                store.fetch(url) { input,_ ->
+                    val out = java.io.ByteArrayOutputStream()
+                    try {
+                        val buffer = ByteArray(8192)
+                        var count = 0
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n == -1) break
+                            count += n
+                            require(count <= Schedule.LIMIT)
+                            out.write(buffer,0,n)
+                        }
+                        out.flush()
+                        val value = out.toByteArray().inputStream().use { Schedule.parse(it) }
+                        val file = cache.startWrite()
+                        try { out.writeTo(file); cache.finishWrite(file) }
+                        catch (e: Exception) { cache.failWrite(file); throw e }
+                        value
+                    } finally { out.close() }
+                }
+            }
+            main.post {
+                result.onSuccess {
+                    schedule = it
+                    store.prefs.edit().putString("epg",url).putLong("epgTime",System.currentTimeMillis()).apply()
+                }
+                if (foreground && screen == Screen.IMPORT) hint.text =
+                    if (result.isSuccess) "节目单已更新" else "节目单读取失败，请检查 HTTPS 地址及 XMLTV 格式"
+            }
+        }
+    }
+    private fun programmeList() {
+        val now = System.currentTimeMillis()
+        val shows = schedule.upcoming(channels[index],now)
+        val time = java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.ROOT)
+        val lines = shows.take(100).map { time.format(java.util.Date(it.start))+"   "+it.title }
+        AlertDialog.Builder(this).setTitle(channels[index].name+"  ·  节目单")
+            .setItems(if (lines.isEmpty()) arrayOf("暂无匹配节目，请先设置 XMLTV 地址") else lines.toTypedArray(),null)
+            .setPositiveButton("关闭",null).show()
+    }
+
+    private fun checkRoutes() {
+        val items = channels[index].routes
+        val id = ++request
+        val results = mutableListOf<String>()
+        worker.execute {
+            for ((i,url) in items.withIndex()) {
+                if (request != id) return@execute
+                main.post { if (id==request) hint.text = getString(R.string.check_route, i + 1, items.size) }
+                val start = android.os.SystemClock.elapsedRealtime()
+                val ok = runCatching {
+                    if (url.startsWith("asset:")) assets.open(url.substringAfterLast('/')).use { it.read() >= 0 }
+                    else store.fetch(url) { input,_ -> input.read() >= 0 }
+                }.getOrDefault(false)
+                val elapsed = android.os.SystemClock.elapsedRealtime()-start
+                results.add("线路 ${i+1}     " + if (ok) "可达 · ${elapsed} ms" else "不可达")
+            }
+            main.post {
+                if (request != id || !started || isFinishing) return@post
+                hint.text = "检测完成，选择线路可试播"
+                modal = AlertDialog.Builder(this).setTitle("地址连通性 · 选择线路试播")
+                    .setItems(results.toTypedArray()) { _,i -> watch(index,i) }
+                    .setNegativeButton("取消",null).show()
+            }
+        }
+    }
     private lateinit var hint: TextView
 
     private fun showImport() {
         request++
         release()
+        status.visibility = View.GONE
         screen = Screen.IMPORT
         overlay.visibility = View.VISIBLE
         overlay.removeAllViews()
-        overlay.setOnClickListener(null)
+        guide = null
+        backdrop()
         overlay.addView(Horizon(this), full, full)
         val scroll = ScrollView(this).apply { isFillViewport = true }
-        overlay.addView(scroll, full, full)
+        overlay.addView(scroll,FrameLayout.LayoutParams(full,full).apply { topMargin = resources.displayMetrics.heightPixels / 8 })
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
-            val inset = resources.displayMetrics.widthPixels / 14
-            setPadding(inset, dp(22), (resources.displayMetrics.widthPixels - inset - dp(360)).coerceAtLeast(inset), dp(22))
+            val inset = resources.displayMetrics.widthPixels / 24
+            setPadding(inset, 0, (resources.displayMetrics.widthPixels - inset - dp(340)).coerceAtLeast(inset), dp(30))
         }
         scroll.addView(panel, full, wrap)
-        panel.addView(label("Better TV", 22, accent).apply {
-            setTypeface(typeface, Typeface.BOLD)
-            setCompoundDrawablesWithIntrinsicBounds(R.drawable.mark, 0, 0, 0)
-            compoundDrawablePadding = dp(10)
-        })
-        panel.addView(label("导入直播源", 32).apply {
+        panel.addView(label(if (channels.isEmpty()) "选择播放源" else "播放设置", 30).apply {
             setPadding(0, dp(14), 0, dp(3))
             setTypeface(typeface, Typeface.BOLD)
         })
         hint = label("支持 HTTPS 频道和 M3U、TXT 列表", 15, 0xffcfdfef.toInt())
         hint.setPadding(0, 0, 0, dp(10))
         panel.addView(hint)
-        val first = panel.action("订阅地址") { input("订阅地址", "https://…/channels.m3u") { store.subscription(it) } }
+        val first = panel.action("内置频道") {
+            request++
+            store.prefs.edit().putBoolean("builtins",true).putInt("position",0).apply()
+            channels = builtins
+            index = 0
+            routes = Routes(1,0)
+            syncRemote()
+            showList()
+        }
+        if (store.prefs.getBoolean("builtins",false) && store.load().isNotEmpty()) panel.action("我的频道") {
+            store.prefs.edit().putBoolean("builtins",false).apply()
+            channels = store.load()
+            index = 0
+            syncRemote()
+            watch(0)
+        }
+        remoteButton = panel.action("手机扫码遥控") { pair() }
+        updateRemoteLabel()
+        panel.action("订阅地址") { input("订阅地址", "https://…/channels.m3u") { store.subscription(it) } }
         panel.action("选择本地文件") {
             try {
                 startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -278,14 +476,28 @@ class MainActivity : Activity() {
         panel.action("粘贴列表或播放地址") {
             input("粘贴列表或播放地址", "频道名称,https://…/live.m3u8", true) { Playlist.parse(it) }
         }
-        panel.action("试播本地演示频道") {
-            request++
-            demo = true
-            channels = listOf(Channel("色彩测试", "asset:///colors.mp4"), Channel("动态测试", "asset:///motion.mp4"))
-            index = 0
-            watch()
+        panel.action("XMLTV 节目单地址") {
+            val field = EditText(this).apply {
+                hint = "https://…/guide.xml.gz"
+                setText(store.prefs.getString("epg",""))
+                setSingleLine()
+            }
+            AlertDialog.Builder(this).setTitle("节目单地址").setView(field)
+                .setNegativeButton("取消",null)
+                .setNeutralButton("清除") { _,_ ->
+                    worker.execute { cache.delete(); main.post {
+                        store.prefs.edit().remove("epg").apply()
+                        schedule = Schedule()
+                        hint.text = "节目单已清除"
+                    } }
+                }
+                .setPositiveButton("更新") { _,_ -> refreshGuide(field.text.toString().trim(),true) }.show()
         }
-        if (channels.isNotEmpty()) panel.action("返回播放") { request++; watch() }
+        if (channels.isNotEmpty()) {
+            panel.action("当前频道节目单") { programmeList() }
+            panel.action("检测当前频道线路") { checkRoutes() }
+            panel.action("返回播放") { request++; watch() }
+        }
         first.requestFocus()
     }
 
@@ -332,8 +544,8 @@ class MainActivity : Activity() {
                     }
                     return@post
                 }
-                hint.text = "已读取 ${list.size} 个频道"
-                AlertDialog.Builder(this)
+                hint.text = getString(R.string.channel_count, list.size)
+                modal = AlertDialog.Builder(this)
                     .setTitle("导入 ${list.size} 个频道？")
                     .setMessage(list.take(3).joinToString("\n") { it.name } +
                         "\n\n这会替换已保存的列表，仅保留有效的 HTTPS 频道。")
@@ -342,7 +554,8 @@ class MainActivity : Activity() {
                         store.save(list)
                         channels = list
                         index = 0
-                        demo = false
+                        store.prefs.edit().putBoolean("builtins",false).apply()
+                        syncRemote()
                         watch()
                     }.show()
             }
@@ -352,10 +565,14 @@ class MainActivity : Activity() {
     @Deprecated("TV remote")
     override fun onBackPressed() {
         request++
-        if (screen == Screen.WATCH || channels.isEmpty()) finish() else watch()
+        if (screen == Screen.WATCH || (screen == Screen.LIST && player == null)) finish() else watch()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (screen == Screen.LIST && guide?.handle(event) == true) {
+            if (event.action == KeyEvent.ACTION_UP) syncRemote()
+            return true
+        }
         val code = event.keyCode
         if (event.action != KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(event)
         if (code == KeyEvent.KEYCODE_MENU && screen != Screen.IMPORT) {
@@ -364,6 +581,11 @@ class MainActivity : Activity() {
         }
         if (screen == Screen.WATCH) {
             when (code) {
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    val count = channels[index].routes.size
+                    if (count == 1) announce("仅一条线路",true)
+                    else tune(index,nextIndex(routes.current,if (code == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1,count))
+                }
                 KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_DPAD_UP -> tune(nextIndex(index, 1, channels.size))
                 KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_DPAD_DOWN -> tune(nextIndex(index, -1, channels.size))
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> showList()

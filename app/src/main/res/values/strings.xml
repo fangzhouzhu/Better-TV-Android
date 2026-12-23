@@ -1,0 +1,4 @@
+<resources>
+    <string name="check_route">检测线路 %1$d / %2$d</string>
+    <string name="channel_count">已读取 %1$d 个频道</string>
+</resources>

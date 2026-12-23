@@ -1,0 +1,13 @@
+<resources>
+    <style name="BetterTV" parent="android:style/Theme.Material.NoActionBar.Fullscreen">
+        <item name="android:colorAccent">#FFFFFF</item>
+        <item name="android:windowBackground">#03090E</item>
+        <item name="android:alertDialogTheme">@style/TVDialog</item>
+    </style>
+    <style name="TVDialog" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#FFFFFF</item>
+        <item name="android:colorBackground">#0C1822</item>
+        <item name="android:colorButtonNormal">#1C303E</item>
+        <item name="android:textColorPrimary">#FFFFFF</item>
+    </style>
+</resources>

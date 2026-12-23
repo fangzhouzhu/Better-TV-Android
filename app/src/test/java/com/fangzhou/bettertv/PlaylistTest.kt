@@ -6,7 +6,7 @@ import org.junit.Test
 class PlaylistTest {
     @Test fun m3uMetadataAndBom() {
         val list = Playlist.parse("\uFEFF#EXTM3U\r\n#EXTINF:-1 group-title=\"体育\",球赛\n# comment\nhttps://example.org/1.m3u8")
-        assertEquals(listOf(Channel("球赛", "https://example.org/1.m3u8")), list)
+        assertEquals(listOf(Channel("球赛", "https://example.org/1.m3u8","体育")), list)
     }
 
     @Test fun textFiltersInvalidEntriesAndKeepsOrder() {

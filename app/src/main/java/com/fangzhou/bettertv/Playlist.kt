@@ -2,7 +2,43 @@ package com.fangzhou.bettertv
 
 import java.net.URI
 
-data class Channel(val name: String, val url: String)
+data class Channel(
+    val name: String, val url: String, val group: String = "", val guideId: String = "",
+    val backups: List<String> = emptyList()
+) {
+    val routes get() = listOf(url) + backups
+    val category get() = group.ifBlank {
+        when {
+            name.startsWith("CCTV", true) || name.startsWith("央视") -> "央视"
+            name.contains("卫视") -> "卫视"
+            else -> "其他"
+        }
+    }
+}
+
+val builtins = listOf(
+    Channel("DW 国际新闻", "https://dwamdstream103.akamaized.net/hls/live/2015526/dwstream103/index.m3u8", "直播"),
+    Channel("DW 频道 101", "https://dwamdstream101.akamaized.net/hls/live/2015524/dwstream101/index.m3u8", "直播"),
+    Channel("DW 频道 102", "https://dwamdstream102.akamaized.net/hls/live/2015525/dwstream102/index.m3u8", "直播"),
+    Channel("DASH 动态直播", "https://livesim2.dashif.org/livesim2/testpic_2s/Manifest.mpd", "测试"),
+    Channel("Big Buck Bunny", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8", "影片"),
+    Channel("Angel One", "https://storage.googleapis.com/shaka-demo-assets/angel-one/dash.mpd", "影片"),
+    Channel("Apple Bip Bop", "https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_ts/master.m3u8", "测试"),
+    Channel("色彩测试", "asset:///colors.mp4", "本地"),
+    Channel("动态测试", "asset:///motion.mp4", "本地")
+)
+
+class Routes(private val size: Int, start: Int) {
+    var current = start.coerceIn(0, size - 1)
+        private set
+    private var failures = 0
+    fun connected() { failures = 0 }
+    fun retry(): Boolean {
+        if (++failures >= size * 2) return false
+        current = (current + 1) % size
+        return true
+    }
+}
 
 object Playlist {
     const val MAX_BYTES = 2 * 1024 * 1024
@@ -21,11 +57,19 @@ object Playlist {
             return listOf(Channel("直播频道", base))
         }
         var title: String? = null
+        var section = ""
+        var group = ""
+        var id = ""
+        val meta = Regex("""(group-title|tvg-id)="([^"]*)"""".trimIndent(), RegexOption.IGNORE_CASE)
+        val seen = HashSet<String>()
         val channels = linkedMapOf<String, Channel>()
         for (line in lines) {
             if (line.isBlank()) continue
             if (line.startsWith("#EXTINF:", true)) {
-                title = line.substringAfter(',', "").trim()
+                val fields = meta.findAll(line).associate { it.groupValues[1].lowercase() to it.groupValues[2].take(100) }
+                group = fields["group-title"].orEmpty()
+                id = fields["tvg-id"].orEmpty()
+                title = line.substringAfter("\",", line.substringAfter(',', "")).trim()
                 continue
             }
             if (line.startsWith('#')) continue
@@ -34,12 +78,21 @@ object Playlist {
             val path = if (named) line.substringAfter(',').trim() else line
             val name = title ?: if (named) line.substringBefore(',').trim() else ""
             title = null
-            if (path.isEmpty() || path == "#genre#") continue
+            val category = if (relative) group else section
+            val guide = if (relative) id else ""
+            if (path == "#genre#") { section = name.take(100); continue }
+            if (path.isEmpty()) continue
             val url = if (base != null && relative && !path.contains("://") && !line.startsWith("<")) {
                 runCatching { URI(base).resolve(path).toString() }.getOrNull() ?: continue
             } else path
-            if (!https(url)) continue
-            channels[url] = Channel(name.take(100).ifBlank { "频道 ${channels.size + 1}" }, url)
+            val paths = if (named) url.split(Regex(""",\s*(?=https://)""")) else listOf(url)
+            val urls = paths.map { it.trim() }.filter { https(it) && seen.add(it) }
+            if (urls.isEmpty()) continue
+            val label = name.take(100).ifBlank { "频道 ${channels.size + 1}" }
+            val key = "$category\u0000$label\u0000$guide"
+            val old = channels[key]
+            channels[key] = old?.copy(backups = (old.backups + urls).take(15))
+                ?: Channel(label, urls.first(), category, guide, urls.drop(1).take(15))
             require(channels.size <= MAX_CHANNELS) { "频道数超过 5000，请拆分列表" }
         }
         require(channels.isNotEmpty()) { "未找到 HTTPS 频道，请检查列表格式和地址" }

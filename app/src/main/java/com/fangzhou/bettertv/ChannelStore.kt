@@ -9,7 +9,7 @@ import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 
 class ChannelStore(private val context: Context) {
-    private val prefs = context.getSharedPreferences("tv", Context.MODE_PRIVATE)
+    val prefs = context.getSharedPreferences("tv", Context.MODE_PRIVATE)
     var position: Int
         get() = prefs.getInt("position", 0)
         set(value) { prefs.edit().putInt("position", value).apply() }
@@ -18,13 +18,15 @@ class ChannelStore(private val context: Context) {
         val rows = JSONArray(prefs.getString("channels", "[]")!!)
         List(rows.length()) { i ->
             val row = rows.getJSONArray(i)
-            Channel(row.getString(0), row.getString(1))
+            val backups = row.optJSONArray(4) ?: JSONArray()
+            Channel(row.getString(0), row.getString(1), row.optString(2), row.optString(3),
+                List(backups.length()) { backups.getString(it) })
         }
     }.getOrDefault(emptyList())
 
     fun save(list: List<Channel>) {
         val rows = JSONArray()
-        list.forEach { rows.put(JSONArray().put(it.name).put(it.url)) }
+        list.forEach { rows.put(JSONArray().put(it.name).put(it.url).put(it.group).put(it.guideId).put(JSONArray(it.backups))) }
         prefs.edit().putString("channels", rows.toString()).putInt("position", 0).apply()
     }
 
@@ -33,7 +35,9 @@ class ChannelStore(private val context: Context) {
         return Playlist.parse(context.contentResolver.openInputStream(uri)!!.use { read(it) })
     }
 
-    fun subscription(address: String): List<Channel> {
+    fun subscription(address: String) = fetch(address) { input, url -> Playlist.parse(read(input), url) }
+
+    fun <T> fetch(address: String, consume: (InputStream, String) -> T): T {
         require(Playlist.https(address)) { "请输入完整的 HTTPS 订阅地址" }
         var url = URL(address)
         repeat(5) {
@@ -43,7 +47,7 @@ class ChannelStore(private val context: Context) {
                 connection.readTimeout = 10000
                 connection.instanceFollowRedirects = false
                 when (connection.responseCode) {
-                    in 200..299 -> return Playlist.parse(connection.inputStream.use { read(it) }, url.toString())
+                    in 200..299 -> return connection.inputStream.use { consume(it, url.toString()) }
                     in listOf(301, 302, 303, 307, 308) -> {
                         url = URL(url, connection.getHeaderField("Location") ?: error("redirect"))
                         require(Playlist.https(url.toString())) { "订阅跳转到了非安全地址" }

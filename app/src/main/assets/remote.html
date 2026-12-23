@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Better TV 遥控器</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:22px;max-width:620px;background:#07121b;color:white;font:16px system-ui}
+h1{font-size:24px;font-weight:900}h2{font-size:28px;margin:26px 0 12px}small,output{display:block;color:#c3d2dd;margin:14px 0}
+button,textarea,input{border:0;border-radius:9px;font:inherit;padding:13px;background:#1c303e;color:white}
+button:active,.on{background:white;color:#07121b}nav{display:flex;gap:8px;margin:10px 0}button{flex:1}#list button{display:block;width:100%;text-align:left;margin:4px 0}
+input,textarea{display:block;width:100%;margin:8px 0}summary{padding:12px 0;cursor:pointer}details{border-block:1px solid #345}
+</style>
+<h1>◢◢　Better TV</h1>
+<small>同一局域网 · 请勿分享扫码链接</small>
+<h2 id="title">正在连接…</h2>
+<nav><button data-action="prev">上一台</button><button data-action="like">☆ 收藏</button><button data-action="next">下一台</button></nav>
+<output id="msg"></output>
+<details><summary>管理直播源和节目单</summary>
+<textarea rows="4" id="source" placeholder="粘贴 M3U、TXT、播放地址或 HTTPS 订阅地址"></textarea>
+<input id="file" type="file" accept=".m3u,.m3u8,.txt">
+<nav><button data-action="import">发送列表</button><button data-action="subscribe">发送订阅</button><button data-action="epg">发送 EPG 地址</button></nav>
+<small>局域网 HTTP 明文传输，请仅在可信网络使用。导入需要在电视确认。</small></details>
+<input id="search" type="search" placeholder="查找频道">
+<div id="list"></div>
+<script>
+const $=id=>document.getElementById(id), key=location.hash.slice(1)
+let data={},last=''
+async function api(path,body){
+ const r=await fetch('/'+path,{headers:{'X-TV-Key':key},method:body===undefined?'GET':'POST',body})
+ if(!r.ok)throw Error()
+ return r.json()
+}
+function render(){
+ const frag=document.createDocumentFragment()
+ data.names?.forEach((name,i)=>{
+  if(!name.toLowerCase().includes($('search').value.toLowerCase()))return
+  const b=document.createElement('button')
+  b.textContent=String(i+1).padStart(2,'0')+'　'+name+(data.likes.includes(i)?'　★':'')
+  if(i===data.index)b.className='on'
+  b.onclick=()=>send('play',String(i))
+  frag.append(b)
+ })
+ $('list').replaceChildren(frag)
+}
+async function refresh(){
+ try{
+  data=await api('channels')
+  $('title').textContent=data.names[data.index]||'暂无频道'
+  const next=JSON.stringify(data)
+  if(last!==next){last=next;render()}
+ }catch{$('title').textContent='连接已断开，请重新扫码'}
+}
+async function send(action,body=''){
+ try{await api(action,body);$('msg').textContent=['import','subscribe','epg'].includes(action)?'请在电视上确认导入':'已发送';setTimeout(refresh,300)}
+ catch{$('msg').textContent='发送失败，请检查连接和文件大小'}
+}
+$('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;if(f.size>524288){$('msg').textContent='文件不能超过 512 KiB';return}$('source').value=await f.text()}
+$('search').oninput=render
+document.querySelectorAll('button').forEach(b=>b.onclick=()=>send(b.dataset.action,b.closest('details')?$('source').value.trim():''))
+refresh();setInterval(refresh,4000)
+</script></html>
