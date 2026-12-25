@@ -5,7 +5,8 @@ import java.net.URI
 data class Channel(
     val name: String, val url: String, val group: String = "", val guideId: String = "",
     val backups: List<String> = emptyList(),
-    val catchups: Map<String,Catchup> = emptyMap()
+    val catchups: Map<String,Catchup> = emptyMap(),
+    val logo: String = ""
 ) {
     val routes get() = listOf(url) + backups
     val category get() = group.ifBlank {
@@ -115,8 +116,9 @@ object Playlist {
             val label = name.take(100).ifBlank { "频道 ${channels.size + 1}" }
             val key = "$category\u0000$label\u0000$guide"
             val old = channels[key]
-            val merged = old?.copy(backups = (old.backups + urls).take(15))
-                ?: Channel(label, urls.first(), category, guide, urls.drop(1).take(15))
+            val logo = rules["tvg-logo"]?.takeIf { it.length <= 2048 && https(it) }.orEmpty()
+            val merged = old?.copy(backups = (old.backups + urls).take(15),logo = old.logo.ifBlank { logo })
+                ?: Channel(label, urls.first(), category, guide, urls.drop(1).take(15),logo = logo)
             val added = urls.filter { it in merged.routes }.mapNotNull { address ->
                 Catchup.from(rules,address)?.let { address to it }
             }

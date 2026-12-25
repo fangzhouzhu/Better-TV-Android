@@ -16,6 +16,8 @@ class HistoryDialog(
     private val catalog: ReplayCatalog,
     private val worker: ExecutorService,
     private val style: (TextView) -> Unit,
+    private val onClose: () -> Unit,
+    private val live: () -> Unit,
     private val start: (Replay) -> Unit
 ) : Dialog(host,android.R.style.Theme_Translucent_NoTitleBar_Fullscreen) {
     private fun dp(n: Int) = (n * context.resources.displayMetrics.density).toInt()
@@ -26,7 +28,8 @@ class HistoryDialog(
         gravity = Gravity.CENTER_VERTICAL
     }
 
-    private val date = text("",19)
+    private val date = text("",16)
+    private val dateButton: View
     private val hint = text("",14)
     private val rows = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val scroll = ScrollView(context).apply { addView(rows) }
@@ -37,32 +40,42 @@ class HistoryDialog(
     init {
         val panel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(30),dp(16),dp(30),0)
+            setPadding(dp(12),dp(14),dp(12),dp(10))
             background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(0xfc03090e.toInt(),0xf5101c26.toInt(),0xcc03090e.toInt()))
+                intArrayOf(0xda03090e.toInt(),0xe7101c26.toInt(),0xcc03090e.toInt()))
         }
         val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
         fun button(title: String, action: () -> Unit) {
-            header.addView(text(title,16).also(style).apply { setOnClickListener { action() } })
+            header.addView(text(title,14).also(style).apply {
+                setPadding(dp(4),0,dp(4),0)
+                gravity = Gravity.CENTER
+                setOnClickListener { action() }
+            },LinearLayout.LayoutParams(0,-2,1f))
         }
-        header.addView(date,LinearLayout.LayoutParams(0,-2,1f))
+        panel.addView(date)
         button("前一天") { load((ago+1).coerceAtMost(7)) }
+        dateButton = header.getChildAt(0)
         button("后一天") { load((ago-1).coerceAtLeast(0)) }
         button("今天") { load(0) }
         if (schedule.upcoming(channel,System.currentTimeMillis()).isNotEmpty()) {
             button("预告") { load(-1) }
         }
-        button("关闭") { dismiss() }
+        button("返回") { dismiss() }
         panel.addView(header)
         panel.addView(hint,-1,dp(36))
         panel.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
-        setContentView(panel)
+        setContentView(FrameLayout(context).apply {
+            setOnClickListener { dismiss() }
+            panel.isClickable = true
+            addView(panel,FrameLayout.LayoutParams((context.resources.displayMetrics.widthPixels * .54f).toInt(),-1,Gravity.END))
+        })
         window?.apply {
+            clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             setBackgroundDrawableResource(android.R.color.transparent)
             setLayout(-1,-1)
         }
         setOnShowListener { load(ago) }
-        setOnDismissListener { generation++; pending?.cancel(true) }
+        setOnDismissListener { generation++; pending?.cancel(true); onClose() }
     }
 
     private fun <T> query(message: String, task: () -> T, done: (T) -> Unit) {
@@ -79,26 +92,32 @@ class HistoryDialog(
         }
     }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (scroll.hasFocus()) {
-            when (keyCode) {
-                KeyEvent.KEYCODE_DPAD_LEFT -> { load((ago + 1).coerceAtMost(7)); return true }
-                KeyEvent.KEYCODE_DPAD_RIGHT -> { load((ago - 1).coerceAtLeast(0)); return true }
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT &&
+            dateButton.hasFocus()) {
+            dismiss()
+            return true
+        }
+        if (event.action == KeyEvent.ACTION_DOWN && scroll.hasFocus()) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT -> { dismiss(); return true }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> { dateButton.requestFocus(); return true }
             }
         }
-        return super.onKeyDown(keyCode,event)
+        return super.dispatchKeyEvent(event)
     }
 
     private fun load(days: Int) {
         ago = days
         val now = System.currentTimeMillis()
         val day = historyStart(now,days)
-        date.text = when (days) {
+        val stamp = when (days) {
             -1 -> "XMLTV 预告"
             0 -> chinaDate(day,"MM月dd日  今天")
             1 -> chinaDate(day,"MM月dd日  昨天")
             else -> chinaDate(day,"MM月dd日")
         }
+        date.text = listOf(channel.name,stamp).joinToString("    /    ")
         rows.removeAllViews()
         scroll.scrollTo(0,0)
         query("正在读取 " + channel.name + " 节目单…",{
@@ -112,7 +131,7 @@ class HistoryDialog(
                 count == 0 -> "当天没有可回看的节目"
                 else -> "可回看 ${count} 个节目    ·    北京时间"
             }
-            hint.text = listOf(channel.name,detail).joinToString("   /   ")
+            hint.text = detail
             var focus: View? = null
             entries.forEach { p ->
                 val time = p.start?.let { chinaDate(it,if (days < 0) "MM/dd HH:mm" else "HH:mm") } ?: "栏目"
@@ -121,10 +140,16 @@ class HistoryDialog(
                     play != null -> "回看"
                     p.end != null && p.end <= now -> "已播"
                     p.start != null && p.start > now -> "待播"
-                    else -> "在播"
+                    else -> "● 在播"
                 }
                 val item = text("$time      $tag      ${p.title}",17).also(style)
-                item.alpha = if (play == null) 0.6f else 1f
+                val onAir = p.start != null && p.end != null && now >= p.start && now < p.end
+                item.alpha = if (play == null && !onAir) 0.65f else 1f
+                item.setPadding(dp(10),dp(8),dp(10),dp(8))
+                if (onAir) {
+                    focus = item
+                    item.setOnClickListener { dismiss(); live() }
+                }
                 if (play != null) {
                     if (focus == null) focus = item
                     item.setOnClickListener {
@@ -136,7 +161,7 @@ class HistoryDialog(
                 }
                 rows.addView(item,-1,-2)
             }
-            (focus ?: rows.getChildAt(0))?.requestFocus()
+            (focus ?: rows.getChildAt(0) ?: dateButton).requestFocus()
         }
     }
 }

@@ -66,6 +66,7 @@ class GuideView(
     private val channels: List<Channel>,
     private val playing: () -> Int,
     private val favorites: MutableSet<String>,
+    private val recent: () -> List<Int>,
     private val schedule: () -> Schedule,
     private val engine: () -> Player?,
     private val route: () -> String,
@@ -76,8 +77,14 @@ class GuideView(
     private val settings: () -> Unit,
     private val close: () -> Unit
 ) : Horizon(context) {
-    private val groups = listOf("收藏","全部") + channels.map { it.category }.distinct().filterNot { it in listOf("全部","收藏") }
+    private val groups = listOf("收藏","全部","最近") + channels.map { it.category }.distinct().filterNot { it in listOf("全部","收藏","最近") }
     private var group = 1
+    var programmesOpen = false
+        set(value) {
+            field = value
+            if (value) cancelPreview()
+            invalidate()
+        }
     private var inGroups = false
     private var rows = channels.indices.toList()
     private var cursor = playing()
@@ -90,6 +97,7 @@ class GuideView(
             invalidate()
         }
     }
+    fun cancelPreview() { removeCallbacks(autoplay) }
     private fun queuePreview() {
         removeCallbacks(autoplay)
         if (rows.isNotEmpty()) postDelayed(autoplay,180L)
@@ -103,7 +111,8 @@ class GuideView(
         removeCallbacks(autoplay)
         group = g
         groupStart = (g-4).coerceAtLeast(0)
-        rows = channels.indices.filter {
+        // Freeze this ordering while browsing, even as previews update the saved history.
+        rows = if (group == 2) recent() else channels.indices.filter {
             when (group) {
                 0 -> channels[it].url in favorites
                 1 -> true
@@ -114,14 +123,14 @@ class GuideView(
         first = (cursor-5).coerceAtLeast(0)
         invalidate()
     }
-    private fun move(delta: Int) {
+    private fun move(delta: Int, repeats: Int = 0, touch: Boolean = false) {
         if (inGroups) choose((group+delta).coerceIn(groups.indices))
         else if (rows.isNotEmpty()) {
-            val next = (cursor+delta).coerceIn(rows.indices)
+            val next = (cursor+delta*scrollStep(repeats)).coerceIn(rows.indices)
             if (next == cursor) return
             cursor = next
             first = first.coerceIn((cursor-6).coerceAtLeast(0),cursor)
-            queuePreview()
+            if (touch) queuePreview() else removeCallbacks(autoplay)
         }
         invalidate()
     }
@@ -159,6 +168,10 @@ class GuideView(
         super.onDetachedFromWindow()
     }
     fun handle(e: KeyEvent): Boolean {
+        if (e.action == KeyEvent.ACTION_UP && e.keyCode in listOf(KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_DPAD_DOWN)) {
+            if (!inGroups && !e.isCanceled) queuePreview()
+            return true
+        }
         val ok = e.keyCode == KeyEvent.KEYCODE_ENTER || e.keyCode == KeyEvent.KEYCODE_DPAD_CENTER
         if (ok) {
             if (e.action == KeyEvent.ACTION_UP) up(!e.isCanceled)
@@ -173,8 +186,8 @@ class GuideView(
             }
             KeyEvent.KEYCODE_DPAD_RIGHT -> if (inGroups) enterChannels() else rows.getOrNull(cursor)?.let(history)
             KeyEvent.KEYCODE_GUIDE -> rows.getOrNull(cursor)?.let(history)
-            KeyEvent.KEYCODE_DPAD_UP -> move(-1)
-            KeyEvent.KEYCODE_DPAD_DOWN -> move(1)
+            KeyEvent.KEYCODE_DPAD_UP -> move(-1,e.repeatCount)
+            KeyEvent.KEYCODE_DPAD_DOWN -> move(1,e.repeatCount)
             else -> return false
         }
         invalidate()
@@ -216,7 +229,7 @@ class GuideView(
             MotionEvent.ACTION_MOVE -> if (abs(y-anchor) > 50) {
                 dragging = true
                 up(false)
-                move(if (y > anchor) -1 else 1)
+                move(if (y > anchor) -1 else 1,touch = true)
                 anchor = y
             }
             MotionEvent.ACTION_UP -> {
@@ -240,7 +253,7 @@ class GuideView(
             val size = if (groups[i].length <= 3) 35 else 26
             txt(groups[i],98,y,size,if (!active) dim else if (inGroups) ink else white,active,108)
         }
-        if (rows.isEmpty()) txt("长按确认键收藏频道",256,176,30)
+        if (rows.isEmpty()) txt(if (group == 2) "暂无观看记录" else "长按确认键收藏频道",256,176,30)
         for (r in first until minOf(first+7,rows.size)) {
             val i = rows[r]
             val y = 176 + (r-first)*70
@@ -267,6 +280,7 @@ class GuideView(
         box(462,848,69,31,white,6)
         txt("菜单",472,863,21,ink,true)
         txt("设置",546,862,25)
+        if (programmesOpen) return@with
         box(626,848,46,31,white,6)
         txt("→",637,862,23,ink,true)
         val archive = rows.getOrNull(cursor)?.let { ReplayCatalog.supports(channels[it]) } == true

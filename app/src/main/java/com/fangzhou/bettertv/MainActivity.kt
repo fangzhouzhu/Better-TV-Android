@@ -25,6 +25,43 @@ import org.json.JSONObject
 class MainActivity : Activity() {
     private lateinit var root: FrameLayout
     private lateinit var video: PlayerView
+    private lateinit var card: ChannelCard
+    private val logos by lazy { Logos(store) }
+    private var logoJob: java.util.concurrent.Future<*>? = null
+    private var cardPending = false
+    private lateinit var numberLabel: TextView
+    private val number = NumberEntry()
+    private val exitGesture = ExitGesture()
+    private val sourceKey get() = if (channels === builtins) "builtins" else "personal"
+    private val histories = mutableMapOf<String,RecentChannels>()
+    private val recent get() = histories.getOrPut(sourceKey) {
+        val saved = JSONArray(store.prefs.getString("recent.$sourceKey","[]")!!)
+        RecentChannels(List(saved.length()) { saved.getString(it) })
+    }
+    private val autoClose = Runnable {
+        if (started && screen == Screen.LIST && modal?.isShowing != true && hasWindowFocus() &&
+            player?.playbackState == Player.STATE_READY) watch()
+    }
+    private fun resetMenuTimer() {
+        main.removeCallbacks(autoClose)
+        val seconds = store.prefs.getInt("menuSeconds",5)
+        if (screen == Screen.LIST && seconds > 0 && modal?.isShowing != true && number.digits.isEmpty())
+            main.postDelayed(autoClose,seconds * 1000L)
+    }
+    private val commitNumber = Runnable {
+        numberLabel.visibility = View.GONE
+        val target = number.take(channels.size)
+        if (target == null) {
+            Toast.makeText(this,"请输入 1 到 ${channels.size} 之间的频道号",Toast.LENGTH_SHORT).show()
+            resetMenuTimer()
+        } else selectChannel(target)
+    }
+    private fun clearNumber() {
+        main.removeCallbacks(commitNumber)
+        number.clear()
+        numberLabel.visibility = View.GONE
+    }
+
     private lateinit var status: TextView
     private lateinit var overlay: FrameLayout
     private val store by lazy { ChannelStore(this) }
@@ -54,6 +91,8 @@ class MainActivity : Activity() {
             descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         }
         root.addView(video, full, full)
+        card = ChannelCard(this)
+        root.addView(card,full,full)
         status = label("", 18).apply {
             setBackgroundColor(0xad03090e.toInt())
             setPadding(dp(22), dp(12), dp(22), dp(12))
@@ -68,6 +107,14 @@ class MainActivity : Activity() {
         root.addView(bar,FrameLayout.LayoutParams(full,wrap,Gravity.BOTTOM))
         overlay = FrameLayout(this)
         root.addView(overlay, full, full)
+        numberLabel = label("",32).apply {
+            visibility = View.GONE
+            setPadding(dp(18),dp(6),dp(18),dp(6))
+            setBackgroundColor(0xe009141d.toInt())
+        }
+        root.addView(numberLabel,FrameLayout.LayoutParams(wrap,wrap,Gravity.TOP or Gravity.END).apply {
+            setMargins(0,dp(20),dp(28),0)
+        })
         setContentView(root)
         root.setOnClickListener { if (screen == Screen.WATCH) bar.showBar() }
         restoreGuide()
@@ -77,12 +124,17 @@ class MainActivity : Activity() {
         index = if (channels === builtins && !firstLaunch) {
             builtinPosition(store.prefs.getString("builtinUrl", null), store.position)
         } else store.position.coerceIn(channels.indices)
+        index = startupIndex(channels,store.prefs.getString("startup.$sourceKey",null),index)
         if (firstLaunch) showList() else watch()
     }
 
     @Suppress("DEPRECATION")
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) resetMenuTimer() else {
+            main.removeCallbacks(autoClose)
+            clearNumber()
+        }
         if (hasFocus) window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or
             View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
     }
@@ -102,6 +154,7 @@ class MainActivity : Activity() {
         stopRemote.run()
         pairing?.dismiss()
         release()
+        exitGesture.cancel()
         super.onStop()
     }
 
@@ -114,6 +167,10 @@ class MainActivity : Activity() {
     }
 
     private fun release() {
+        logoJob?.cancel(true)
+        clearNumber()
+        card.hideCard()
+        main.removeCallbacks(autoClose)
         bar.hideBar()
         cancelRetry()
         video.player = null
@@ -124,6 +181,7 @@ class MainActivity : Activity() {
     private val hide = Runnable { status.visibility = View.GONE }
     private fun announce(message: String, fade: Boolean = false) {
         main.removeCallbacks(hide)
+        card.hideCard()
         if (screen != Screen.WATCH) return
         status.text = "%02d   %s   %s".format(index + 1, channels[index].name, message)
         status.visibility = View.VISIBLE
@@ -169,8 +227,28 @@ class MainActivity : Activity() {
             main.postDelayed(reconnect,1200)
         } else announce("线路暂不可用 · 上下换台或重新选台")
     }
+    private fun showCard() {
+        val engine = player ?: return
+        if (screen != Screen.WATCH || replay != null || bar.visibility == View.VISIBLE ||
+            number.digits.isNotEmpty() || modal?.isShowing == true) return
+        status.visibility = View.GONE
+        val logo = channels[index].logo
+        card.updateLogo(null)
+        logoJob?.cancel(true)
+        if (logo.isNotBlank()) logoJob = historyWorker.submit {
+            val bitmap = runCatching { logos.get(logo) }.getOrNull() ?: return@submit
+            main.post {
+                if (started && card.visibility == View.VISIBLE && channels[index].logo == logo)
+                    card.updateLogo(bitmap)
+            }
+        }
+        card.show(index,channels[index],channels[index].url in favorites,engine.videoSize.height,
+            routeLabel(),schedule,engine.mediaMetadata.title?.toString())
+    }
+
     private fun playRoute() {
         val engine = player ?: return
+        cardPending = true
         cancelRetry()
         announce("正在连接  ${routeLabel()}")
         val item = MediaItem.fromUri(replay?.url ?: channels[index].routes[routes.current])
@@ -181,6 +259,7 @@ class MainActivity : Activity() {
     }
     private fun tune(target: Int, line: Int? = null, recording: Replay? = null) {
         if (!started || target !in channels.indices) return
+        clearNumber()
         bar.hideBar()
         replay = recording
         index = target
@@ -201,13 +280,20 @@ class MainActivity : Activity() {
                         when (state) {
                             Player.STATE_IDLE -> Unit
                             Player.STATE_READY -> {
+                                resetMenuTimer()
+                                guide?.invalidate()
                                 if (replay != null) {
                                     announce("回看 · 确认显示进度 · 返回直播",true)
                                     return
                                 }
                                 store.prefs.edit().putInt("line:" + channels[index].url,routes.current).apply()
                                 main.postDelayed(stable,15000)
-                                announce("上下换台 · 确认选台  ${routeLabel()}",true)
+                                if (recent.record(channels[index].url)) {
+                                    store.prefs.edit().putString("recent.$sourceKey",JSONArray(recent.urls).toString()).apply()
+                                }
+                                status.visibility = View.GONE
+                                if (cardPending) showCard()
+                                cardPending = false
                             }
                             Player.STATE_BUFFERING -> {
                                 announce("正在加载…")
@@ -229,6 +315,8 @@ class MainActivity : Activity() {
     }
 
     private fun watch(target: Int? = null, line: Int? = null, recording: Replay? = null) {
+        main.removeCallbacks(autoClose)
+        clearNumber()
         screen = Screen.WATCH
         guide = null
         syncRemote()
@@ -244,15 +332,17 @@ class MainActivity : Activity() {
         }, full, full)
     }
     private fun showList() {
+        card.hideCard()
         bar.hideBar()
         screen = Screen.LIST
         status.visibility = View.GONE
         overlay.visibility = View.VISIBLE
         overlay.removeAllViews()
         if (started && player == null) tune(index)
-        guide = GuideView(this,channels,{ index },favorites,{ schedule },{ player },::routeLabel,
+        guide = GuideView(this,channels,{ index },favorites,{ recent.indices(channels) },{ schedule },{ player },::routeLabel,
             { replay },::programmeList,::previewChannel,::selectChannel,::showImport,{ watch() })
         overlay.addView(guide,full,full)
+        resetMenuTimer()
     }
 
     private fun previewChannel(target: Int) {
@@ -266,6 +356,7 @@ class MainActivity : Activity() {
             engine.playbackState in listOf(Player.STATE_READY, Player.STATE_BUFFERING)) {
             watch()
             engine.play()
+            if (engine.playbackState == Player.STATE_READY) showCard()
         } else watch(target)
     }
 
@@ -425,8 +516,17 @@ class MainActivity : Activity() {
     private fun programmeList(target: Int) {
         if (target !in channels.indices || modal?.isShowing == true) return
         bar.hideBar()
+        main.removeCallbacks(autoClose)
+        card.hideCard()
+        if (screen == Screen.LIST && target != index) previewChannel(target)
+        val activeGuide = guide
+        activeGuide?.programmesOpen = true
         modal = HistoryDialog(this,channels[target],schedule,ReplayCatalog(store::archiveText),
-            historyWorker,::style) { recording ->
+            historyWorker,::style,{
+                activeGuide?.programmesOpen = false
+                if (modal?.isShowing == false) modal = null
+                resetMenuTimer()
+            },{ selectChannel(target) }) { recording ->
             if (started) watch(target,recording = recording)
         }.also { it.show() }
     }
@@ -503,6 +603,29 @@ class MainActivity : Activity() {
             syncRemote()
             watch(0)
         }
+        val timers = intArrayOf(5,10,15,0)
+        val labels = arrayOf("5 秒","10 秒","15 秒","永不隐藏")
+        fun timerIndex() = timers.indexOf(store.prefs.getInt("menuSeconds",5)).coerceAtLeast(0)
+        val timer = panel.action("选台菜单自动隐藏    " + labels[timerIndex()]) {}
+        timer.setOnClickListener {
+            modal = AlertDialog.Builder(this).setTitle("选台菜单自动隐藏")
+                .setSingleChoiceItems(labels,timerIndex()) { dialog,i ->
+                    store.prefs.edit().putInt("menuSeconds",timers[i]).apply()
+                    timer.text = listOf("选台菜单自动隐藏",labels[i]).joinToString("    ")
+                    dialog.dismiss()
+                }.show()
+        }
+        fun pinned() = channels.firstOrNull { it.url == store.prefs.getString("startup.$sourceKey",null) }
+        fun startupLabel() = "启动播放    " + (pinned()?.name ?: "上次频道")
+        val startup = panel.action(startupLabel()) {}
+        startup.setOnClickListener {
+            val choices = arrayOf("恢复上次频道","固定当前频道 · " + channels[index].name)
+            modal = AlertDialog.Builder(this).setTitle("启动播放").setItems(choices) { _,i ->
+                store.prefs.edit().putString("startup.$sourceKey",if (i == 1) channels[index].url else null).apply()
+                startup.text = startupLabel()
+            }.show()
+        }
+        panel.action("切回上一频道") { previousChannel() }
         remoteButton = panel.action("手机扫码遥控") { pair() }
         updateRemoteLabel()
         panel.action("订阅地址") { input("订阅地址", "https://…/channels.m3u") { store.subscription(it) } }
@@ -595,6 +718,8 @@ class MainActivity : Activity() {
                     .setNegativeButton("取消", null)
                     .setPositiveButton("导入并播放") { _, _ ->
                         store.save(list)
+                        histories.remove("personal")
+                        store.prefs.edit().remove("recent.personal").apply()
                         channels = list
                         index = 0
                         store.prefs.edit().putBoolean("builtins",false).apply()
@@ -605,15 +730,79 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun previousChannel() {
+        val target = recent.previous(channels,index)
+        if (target == null) Toast.makeText(this,"暂无其他观看记录",Toast.LENGTH_SHORT).show()
+        else watch(target)
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            exitGesture.cancel()
+            clearNumber()
+            card.hideCard()
+            main.removeCallbacks(autoClose)
+        }
+        val handled = super.dispatchTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL)
+            resetMenuTimer()
+        return handled
+    }
+
     @Deprecated("TV remote")
     override fun onBackPressed() {
         request++
-        if (screen == Screen.WATCH && replay != null) { watch(index); return }
-        if (bar.visibility == View.VISIBLE) { bar.hideBar(); return }
-        if (screen == Screen.WATCH || (screen == Screen.LIST && player == null)) finish() else watch()
+        when {
+            number.digits.isNotEmpty() -> { clearNumber(); resetMenuTimer() }
+            bar.visibility == View.VISIBLE -> bar.hideBar()
+            screen != Screen.WATCH -> watch()
+            replay != null -> watch(index)
+            exitGesture.press(android.os.SystemClock.elapsedRealtime()) -> finish()
+            else -> Toast.makeText(this,"再按一次返回键退出",Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun numberKey(event: KeyEvent): Boolean {
+        val code = event.keyCode
+        val digit = when (code) {
+            in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> code - KeyEvent.KEYCODE_0
+            in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 -> code - KeyEvent.KEYCODE_NUMPAD_0
+            else -> null
+        }
+        if (digit != null) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                guide?.cancelPreview()
+                number.append(digit)
+                bar.hideBar()
+                card.hideCard()
+                numberLabel.text = number.digits
+                numberLabel.visibility = View.VISIBLE
+                main.removeCallbacks(autoClose)
+                main.removeCallbacks(commitNumber)
+                main.postDelayed(commitNumber,1200L)
+            }
+            return true
+        }
+        if (number.digits.isEmpty() || event.action != KeyEvent.ACTION_DOWN || code == KeyEvent.KEYCODE_BACK) return false
+        if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+            main.removeCallbacks(commitNumber)
+            commitNumber.run()
+            return true
+        }
+        clearNumber()
+        return false
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN && event.keyCode != KeyEvent.KEYCODE_BACK) exitGesture.cancel()
+        if (screen != Screen.IMPORT) {
+            if (numberKey(event)) return true
+            if (event.keyCode == KeyEvent.KEYCODE_LAST_CHANNEL) {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) previousChannel()
+                return true
+            }
+            if (screen == Screen.LIST) resetMenuTimer()
+        }
         if (screen == Screen.LIST && guide?.handle(event) == true) {
             if (event.action == KeyEvent.ACTION_UP) syncRemote()
             return true
@@ -632,7 +821,7 @@ class MainActivity : Activity() {
         if (screen == Screen.WATCH) {
             when (code) {
                 KeyEvent.KEYCODE_GUIDE -> programmeList(index)
-                KeyEvent.KEYCODE_INFO -> bar.showBar()
+                KeyEvent.KEYCODE_INFO -> { card.hideCard(); bar.showBar() }
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> bar.pauseOrPlay()
                 KeyEvent.KEYCODE_MEDIA_REWIND -> bar.skip(-15000)
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> bar.skip(15000)

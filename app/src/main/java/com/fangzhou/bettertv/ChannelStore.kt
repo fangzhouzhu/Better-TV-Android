@@ -26,7 +26,7 @@ class ChannelStore(private val context: Context) {
                 rules[rule.getString(0)] = Catchup(rule.getString(1), rule.getString(2), rule.getInt(3))
             }
             Channel(row.getString(0), row.getString(1), row.optString(2), row.optString(3),
-                List(backups.length()) { backups.getString(it) }, rules)
+                List(backups.length()) { backups.getString(it) }, rules,row.optString(6))
         }
     }.getOrDefault(emptyList())
 
@@ -35,7 +35,7 @@ class ChannelStore(private val context: Context) {
         list.forEach { c ->
             val rules = JSONArray()
             c.catchups.forEach { (url,r) -> rules.put(JSONArray().put(url).put(r.mode).put(r.source).put(r.days)) }
-            rows.put(JSONArray().put(c.name).put(c.url).put(c.group).put(c.guideId).put(JSONArray(c.backups)).put(rules))
+            rows.put(JSONArray().put(c.name).put(c.url).put(c.group).put(c.guideId).put(JSONArray(c.backups)).put(rules).put(c.logo))
         }
         prefs.edit().putString("channels", rows.toString()).putInt("position", 0).apply()
     }
