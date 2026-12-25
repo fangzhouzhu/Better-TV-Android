@@ -38,14 +38,15 @@ fun builtinPosition(savedUrl: String?, legacyIndex: Int): Int {
     return builtins.indexOfFirst { it.url == url }.coerceAtLeast(0)
 }
 
-class Routes(private val size: Int, start: Int) {
-    var current = start.coerceIn(0, size - 1)
-        private set
+class Routes(private val order: List<Int>) {
+    constructor(size: Int, start: Int) : this(List(size) { (start.coerceIn(0,size-1) + it) % size })
+    private var slot = 0
+    val current get() = order[slot]
     private var failures = 0
     fun connected() { failures = 0 }
     fun retry(): Boolean {
-        if (++failures >= size * 2) return false
-        current = (current + 1) % size
+        if (++failures >= order.size * 2) return false
+        slot = (slot + 1) % order.size
         return true
     }
 }

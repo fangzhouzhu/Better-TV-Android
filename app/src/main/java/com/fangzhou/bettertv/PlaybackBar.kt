@@ -15,6 +15,7 @@ class PlaybackBar(
     style: (TextView) -> Unit,
     list: () -> Unit,
     history: () -> Unit,
+    picture: () -> Unit,
     live: () -> Unit
 ) : LinearLayout(context) {
     private val title = TextView(context)
@@ -41,6 +42,7 @@ class PlaybackBar(
                 text = name
                 textSize = 16f
                 style(this)
+                setPadding(pad,0,pad,0)
                 setOnClickListener { click() }
             }
             actions.addView(view)
@@ -50,6 +52,7 @@ class PlaybackBar(
         edge = button("回到直播") { hideBar(); live() }
         button("节目单") { hideBar(); history() }
         button("频道") { hideBar(); list() }
+        button("比例") { hideBar(); picture() }
         button("收起") { hideBar() }
         addView(actions)
         visibility = GONE

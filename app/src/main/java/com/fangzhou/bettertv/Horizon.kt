@@ -70,6 +70,8 @@ class GuideView(
     private val schedule: () -> Schedule,
     private val engine: () -> Player?,
     private val route: () -> String,
+    private val problem: () -> String?,
+    private val hasFrame: () -> Boolean,
     private val recording: () -> Replay?,
     private val history: (Int) -> Unit,
     private val preview: (Int) -> Unit,
@@ -98,6 +100,11 @@ class GuideView(
         }
     }
     fun cancelPreview() { removeCallbacks(autoplay) }
+    fun nearby(): List<Int> {
+        val row = rows.indexOf(playing())
+        return if (row < 0 || inGroups) emptyList()
+            else listOfNotNull(rows.getOrNull(row+1),rows.getOrNull(row-1))
+    }
     private fun queuePreview() {
         removeCallbacks(autoplay)
         if (rows.isNotEmpty()) postDelayed(autoplay,180L)
@@ -293,9 +300,11 @@ class GuideView(
         val current = shows.firstOrNull()?.takeIf { it.start <= now }
         val next = shows.firstOrNull { it.start > now }
         val resolution = player?.videoSize?.height ?: 0
+        val error = problem()
         val kind = when {
+            error != null -> "播放失败"
             player == null -> "正在连接"
-            player.playerError != null -> "播放失败"
+            !hasFrame() -> "正在连接"
             player.playbackState == Player.STATE_BUFFERING -> "正在加载"
             replay != null -> "回看"
             player.isCurrentMediaItemLive -> "直播"
@@ -310,7 +319,8 @@ class GuideView(
         val title = replay?.title ?: current?.title ?: player?.mediaMetadata?.title?.toString() ?: ch.name
         txt(title,851,727,if(title.length>12) 51 else 70,white,true,756)
         val upcoming = next?.let { "接下来  ${time.format(Date(it.start))}  ${it.title}" }
-        val detail = current?.subtitle?.takeIf { it.isNotBlank() } ?: upcoming ?: if (player?.playerError != null) "重新选台可重试" else if (ch.url in favorites) "已收藏" else ""
+        val detail = error?.let { it.substringBefore(" · ") + " · 确认重试" }
+            ?: current?.subtitle?.takeIf { it.isNotBlank() } ?: upcoming ?: if (ch.url in favorites) "已收藏" else ""
         txt(detail,854,796,31,white,false,748)
         val length = player?.duration ?: 0
         if (current != null || (length > 0 && player?.isCurrentMediaItemLive == false)) {
