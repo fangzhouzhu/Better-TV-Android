@@ -90,7 +90,7 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         started = true
-        if (screen == Screen.WATCH) tune(index,recording = replay)
+        if (screen != Screen.IMPORT) tune(index,recording = replay)
     }
 
     override fun onStop() {
@@ -249,10 +249,24 @@ class MainActivity : Activity() {
         status.visibility = View.GONE
         overlay.visibility = View.VISIBLE
         overlay.removeAllViews()
-        if (player == null || player?.playerError != null) backdrop()
-        guide = GuideView(this,channels,index,favorites,{ schedule },{ player },::routeLabel,
-            { replay },::programmeList,{ watch(it) },::showImport,{ watch() })
+        if (started && player == null) tune(index)
+        guide = GuideView(this,channels,{ index },favorites,{ schedule },{ player },::routeLabel,
+            { replay },::programmeList,::previewChannel,::selectChannel,::showImport,{ watch() })
         overlay.addView(guide,full,full)
+    }
+
+    private fun previewChannel(target: Int) {
+        if (screen != Screen.LIST || modal?.isShowing == true) return
+        if (target != index || replay != null || player == null) tune(target)
+    }
+
+    private fun selectChannel(target: Int) {
+        val engine = player
+        if (target == index && replay == null && engine != null && engine.playerError == null &&
+            engine.playbackState in listOf(Player.STATE_READY, Player.STATE_BUFFERING)) {
+            watch()
+            engine.play()
+        } else watch(target)
     }
 
     private fun label(value: String, size: Int, color: Int = Color.WHITE) = TextView(this).apply {

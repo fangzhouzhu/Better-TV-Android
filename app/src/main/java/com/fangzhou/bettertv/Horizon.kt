@@ -64,13 +64,14 @@ open class Horizon(context: Context) : View(context) {
 class GuideView(
     context: Context,
     private val channels: List<Channel>,
-    private val playing: Int,
+    private val playing: () -> Int,
     private val favorites: MutableSet<String>,
     private val schedule: () -> Schedule,
     private val engine: () -> Player?,
     private val route: () -> String,
     private val recording: () -> Replay?,
     private val history: (Int) -> Unit,
+    private val preview: (Int) -> Unit,
     private val select: (Int) -> Unit,
     private val settings: () -> Unit,
     private val close: () -> Unit
@@ -79,11 +80,27 @@ class GuideView(
     private var group = 1
     private var inGroups = false
     private var rows = channels.indices.toList()
-    private var cursor = playing
+    private var cursor = playing()
     private var first = (cursor-5).coerceAtLeast(0)
     private var groupStart = 0
     private val code = Regex("""^(CCTV[- ]?\d+[+Kk]?|CGTN|DW|Apple|DASH)\s*[-·]?\s*(.*)$""",RegexOption.IGNORE_CASE)
+    private val autoplay = Runnable {
+        if (isAttachedToWindow && !inGroups && hasWindowFocus()) {
+            rows.getOrNull(cursor)?.let(preview)
+            invalidate()
+        }
+    }
+    private fun queuePreview() {
+        removeCallbacks(autoplay)
+        if (rows.isNotEmpty()) postDelayed(autoplay,180L)
+    }
+    private fun enterChannels() {
+        inGroups = false
+        queuePreview()
+        invalidate()
+    }
     private fun choose(g: Int) {
+        removeCallbacks(autoplay)
         group = g
         groupStart = (g-4).coerceAtLeast(0)
         rows = channels.indices.filter {
@@ -93,20 +110,23 @@ class GuideView(
                 else -> channels[it].category == groups[group]
             }
         }
-        cursor = rows.indexOf(playing).coerceAtLeast(0)
+        cursor = rows.indexOf(playing()).coerceAtLeast(0)
         first = (cursor-5).coerceAtLeast(0)
         invalidate()
     }
     private fun move(delta: Int) {
         if (inGroups) choose((group+delta).coerceIn(groups.indices))
         else if (rows.isNotEmpty()) {
-            cursor = (cursor+delta).coerceIn(rows.indices)
+            val next = (cursor+delta).coerceIn(rows.indices)
+            if (next == cursor) return
+            cursor = next
             first = first.coerceIn((cursor-6).coerceAtLeast(0),cursor)
+            queuePreview()
         }
         invalidate()
     }
     private fun activate() {
-        if (inGroups) { inGroups = false; invalidate() }
+        if (inGroups) enterChannels()
         else rows.getOrNull(cursor)?.let(select)
     }
     private fun favorite() {
@@ -133,7 +153,11 @@ class GuideView(
         if (pressed && !held && accept) activate()
         pressed = false
     }
-    override fun onDetachedFromWindow() { up(false); super.onDetachedFromWindow() }
+    override fun onDetachedFromWindow() {
+        removeCallbacks(autoplay)
+        up(false)
+        super.onDetachedFromWindow()
+    }
     fun handle(e: KeyEvent): Boolean {
         val ok = e.keyCode == KeyEvent.KEYCODE_ENTER || e.keyCode == KeyEvent.KEYCODE_DPAD_CENTER
         if (ok) {
@@ -143,8 +167,11 @@ class GuideView(
         }
         if (e.action != KeyEvent.ACTION_DOWN) return false
         when(e.keyCode) {
-            KeyEvent.KEYCODE_DPAD_LEFT -> inGroups = true
-            KeyEvent.KEYCODE_DPAD_RIGHT -> if (inGroups) inGroups = false else rows.getOrNull(cursor)?.let(history)
+            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                removeCallbacks(autoplay)
+                inGroups = true
+            }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> if (inGroups) enterChannels() else rows.getOrNull(cursor)?.let(history)
             KeyEvent.KEYCODE_GUIDE -> rows.getOrNull(cursor)?.let(history)
             KeyEvent.KEYCODE_DPAD_UP -> move(-1)
             KeyEvent.KEYCODE_DPAD_DOWN -> move(1)
@@ -165,6 +192,7 @@ class GuideView(
         val y = (e.y*940/height).toInt()
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                removeCallbacks(autoplay)
                 anchor = y
                 dragging = false
                 when {
@@ -226,13 +254,13 @@ class GuideView(
                 txt(split.groupValues[1],344,y,31,color,true,174)
                 txt(split.groupValues[2],523,y,30,color,chosen,146)
             } else txt(ch.name,344,y,31,color,true,322)
-            if (i == playing && engine() != null) {
+            if (i == playing() && engine() != null) {
                 for (bar in 0..3) box(680+bar*10,y+5-bar*6,6,8+bar*6,color)
             } else if (ch.url in favorites) txt("★",680,y,30,color)
         }
         box(70,848,55,31,white,6)
         txt("OK",80,863,21,ink,true)
-        txt("选台",139,862,25)
+        txt("全屏",139,862,25)
         box(241,848,103,31,white,6)
         txt("长按 OK",250,863,21,ink,true)
         txt("收藏",359,862,25)
@@ -245,15 +273,16 @@ class GuideView(
         txt(if (archive) "节目回看" else "节目单",688,862,25)
         val replay = recording()
         val player = engine()
-        val ch = channels[if (player == null) rows.getOrNull(cursor) ?: playing else playing]
+        val ch = channels[playing()]
         val now = System.currentTimeMillis()
         val shows = if (replay != null) emptyList() else schedule().upcoming(ch,now)
         val current = shows.firstOrNull()?.takeIf { it.start <= now }
         val next = shows.firstOrNull { it.start > now }
         val resolution = player?.videoSize?.height ?: 0
         val kind = when {
-            player == null -> "待播放"
+            player == null -> "正在连接"
             player.playerError != null -> "播放失败"
+            player.playbackState == Player.STATE_BUFFERING -> "正在加载"
             replay != null -> "回看"
             player.isCurrentMediaItemLive -> "直播"
             player.isPlaying -> "播放中"
@@ -267,7 +296,7 @@ class GuideView(
         val title = replay?.title ?: current?.title ?: player?.mediaMetadata?.title?.toString() ?: ch.name
         txt(title,851,727,if(title.length>12) 51 else 70,white,true,756)
         val upcoming = next?.let { "接下来  ${time.format(Date(it.start))}  ${it.title}" }
-        val detail = current?.subtitle?.takeIf { it.isNotBlank() } ?: upcoming ?: if (player == null) "按确认键播放" else if (player.playerError != null) "重新选台可重试" else if (ch.url in favorites) "已收藏" else ""
+        val detail = current?.subtitle?.takeIf { it.isNotBlank() } ?: upcoming ?: if (player?.playerError != null) "重新选台可重试" else if (ch.url in favorites) "已收藏" else ""
         txt(detail,854,796,31,white,false,748)
         val length = player?.duration ?: 0
         if (current != null || (length > 0 && player?.isCurrentMediaItemLive == false)) {
