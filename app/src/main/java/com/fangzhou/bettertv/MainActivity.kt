@@ -71,6 +71,7 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var overlay: FrameLayout
     private val store by lazy { ChannelStore(this) }
+    private val updates by lazy { AppUpdates(this, store) }
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private var player: ExoPlayer? = null
@@ -148,7 +149,13 @@ class MainActivity : Activity() {
         if (screen != Screen.IMPORT) tune(index,recording = replay)
     }
 
+    override fun onResume() {
+        super.onResume()
+        updates.resume()
+    }
+
     override fun onStop() {
+        updates.stop()
         if (screen == Screen.LIST && player != null) watch()
         started = false
         (modal as? HistoryDialog)?.dismiss()
@@ -163,6 +170,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         request++
+        updates.destroy()
         historyWorker.shutdownNow()
         worker.shutdownNow()
         main.removeCallbacksAndMessages(null)
@@ -778,6 +786,7 @@ class MainActivity : Activity() {
                 }
                 .setPositiveButton("更新") { _,_ -> refreshGuide(field.text.toString().trim(),true) }.show()
         }
+        panel.action("检查更新    v${updates.version}") { updates.check() }
         if (channels.isNotEmpty()) {
             panel.action("当前频道节目单") { programmeList(index) }
             panel.action("检测当前频道线路") { checkRoutes() }

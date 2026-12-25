@@ -58,6 +58,7 @@ class ChannelStore(private val context: Context) {
                 connection.instanceFollowRedirects = false
                 when (connection.responseCode) {
                     in 200..299 -> return connection.inputStream.use { consume(it, url.toString()) }
+                    404 -> throw java.io.FileNotFoundException()
                     in listOf(301, 302, 303, 307, 308) -> {
                         url = URL(url, connection.getHeaderField("Location") ?: error("redirect"))
                         require(Playlist.https(url.toString())) { "订阅跳转到了非安全地址" }
