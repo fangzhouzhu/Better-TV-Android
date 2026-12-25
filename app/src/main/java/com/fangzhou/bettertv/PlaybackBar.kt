@@ -2,6 +2,8 @@ package com.fangzhou.bettertv
 
 import android.content.Context
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
 import android.view.Gravity
 import android.widget.*
 import androidx.media3.common.Player
@@ -19,6 +21,7 @@ class PlaybackBar(
     live: () -> Unit
 ) : LinearLayout(context) {
     private val title = TextView(context)
+    private val time = TextView(context)
     private val seek = SeekBar(context)
     private val toggle: TextView
     private val edge: TextView
@@ -28,24 +31,39 @@ class PlaybackBar(
 
     init {
         orientation = VERTICAL
-        val pad = (14 * resources.displayMetrics.density).toInt()
-        setPadding(pad,pad,pad,pad)
-        setBackgroundColor(0xe008111a.toInt())
+        fun dp(n: Int) = (n * resources.displayMetrics.density + 0.5f).toInt()
+        val compact = resources.configuration.screenWidthDp < 760
+        val inset = dp(if (compact) 10 else 32)
+        setPadding(inset,dp(6),inset,dp(10))
+        background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(0xb007101a.toInt(),0xf007101a.toInt()))
+        addView(seek,-1,dp(28))
+        val actions = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
         title.setTextColor(Color.WHITE)
-        title.textSize = 16f
-        title.maxLines = 2
-        addView(title)
-        addView(seek,-1,-2)
-        val actions = LinearLayout(context).apply { gravity = Gravity.CENTER }
+        title.textSize = if (compact) 14f else 16f
+        title.setSingleLine()
+        title.ellipsize = TextUtils.TruncateAt.END
+        time.textSize = if (compact) 13f else 15f
+        time.setTextColor(0xffd5e1ec.toInt())
+        time.setSingleLine()
+        time.setPadding(dp(10),0,dp(12),0)
+        actions.addView(title,LayoutParams(0,-2,1f))
+        actions.addView(time)
+        val gap = dp(if (compact) 2 else 6)
+        val pad = dp(if (compact) 7 else 15)
         fun button(name: String, click: () -> Unit): TextView {
             val view = TextView(context).apply {
                 text = name
-                textSize = 16f
+                textSize = if (compact) 14f else 16f
                 style(this)
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                setSingleLine()
+                minHeight = dp(if (resources.configuration.smallestScreenWidthDp < 600) 44 else 36)
                 setPadding(pad,0,pad,0)
                 setOnClickListener { click() }
             }
-            actions.addView(view)
+            actions.addView(view,LayoutParams(-2,-2).apply { marginStart = gap })
             return view
         }
         toggle = button("暂停") { pauseOrPlay() }
@@ -138,7 +156,10 @@ class PlaybackBar(
             p.isCurrentMediaItemLive -> if (canSeek) "直播时移" else "直播"
             else -> "播放"
         }
-        title.text = if (canSeek) "$prefix     ${stamp(p.currentPosition)}  /  ${stamp(p.duration)}" else prefix
+        title.text = prefix
+        time.visibility = if (canSeek) VISIBLE else GONE
+        if (canSeek) time.text = context.getString(R.string.playback_time,
+            stamp(p.currentPosition.coerceIn(0,p.duration)),stamp(p.duration))
         postDelayed(tick,500)
     }
 }
